@@ -35,6 +35,10 @@ public interface IBiometricsService
         string contentType = "image/jpeg",
         CancellationToken ct = default);
 
+    Task<Result<IReadOnlyList<BiometricVectorResponse>>> GetEmployeeBiometricSamplesAsync(
+        Guid employeeId,
+        CancellationToken ct = default);
+
     Task<Result<BiometricVectorResponse>> RegisterBiometricSampleAsync(Guid employeeId, RegisterBiometricVectorRequest request, CancellationToken ct = default);
     Task<Result<IdentifyFaceResponse>> IdentifyByVectorAsync(IdentifyFaceRequest request, CancellationToken ct = default);
 }

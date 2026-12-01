@@ -39,11 +39,31 @@ public sealed class SecurityIncidentDetectedIntegrationEventHandler(
             ? "CRITICAL"
             : integrationEvent.AlertLevel == "LEVEL_2_UNAUTH"
                 ? (integrationEvent.IncidentType == "PROLONGED_ABSENCE" ? "MEDIUM" : "HIGH")
-                : "MEDIUM";
+                : integrationEvent.AlertLevel == "LEVEL_1_OT"
+                    ? "LOW"
+                    : "MEDIUM";
 
-        // Gửi Telegram chỉ cho nhân viên liên quan tới bàn làm việc (người lạ tại bàn -> gửi cho chủ bàn; ngoài giờ -> gửi cho NV đó)
+        if (integrationEvent.AlertLevel == "LEVEL_1_OT" && integrationEvent.DetectedEmployeeId.HasValue)
+        {
+            var debounceCutoff = detectedAt.AddMinutes(-30);
+            var alreadyLoggedOt = await dbContext.SecurityIncidents.AnyAsync(
+                x => x.AlertLevel == "LEVEL_1_OT" &&
+                     x.DetectedEmployeeId == integrationEvent.DetectedEmployeeId.Value &&
+                     x.DetectedAt >= debounceCutoff &&
+                     x.DetectedAt <= detectedAt,
+                cancellationToken);
+            if (alreadyLoggedOt)
+            {
+                return;
+            }
+        }
+
+        // Gửi Telegram chỉ cho nhân viên liên quan tới bàn làm việc (người lạ tại bàn -> gửi cho chủ bàn; ngoài giờ -> gửi cho NV đó; Mức 1 OT -> không gửi)
         bool telegramSent = false;
-        if (telegram is not null && integrationEvent.DetectedEmployeeId.HasValue && !string.IsNullOrWhiteSpace(integrationEvent.SeatCode))
+        if (integrationEvent.AlertLevel != "LEVEL_1_OT" &&
+            telegram is not null &&
+            integrationEvent.DetectedEmployeeId.HasValue &&
+            !string.IsNullOrWhiteSpace(integrationEvent.SeatCode))
         {
             if (integrationEvent.IncidentType == "STRANGER_AT_UNCHECKED_DESK")
             {
@@ -70,6 +90,7 @@ public sealed class SecurityIncidentDetectedIntegrationEventHandler(
             telegramSent = true;
         }
 
+        var isLevel1Ot = integrationEvent.AlertLevel == "LEVEL_1_OT";
         var incident = new SecurityIncident
         {
             Id = integrationEvent.IncidentId,
@@ -81,8 +102,10 @@ public sealed class SecurityIncidentDetectedIntegrationEventHandler(
             AlertLevel = integrationEvent.AlertLevel,
             SnapshotObjectKey = snapshotKey,
             TelegramSent = telegramSent,
-            TicketStatus = "OPEN",
-            DetectedAt = detectedAt
+            TicketStatus = isLevel1Ot ? "ACKNOWLEDGED" : "OPEN",
+            ResolutionNote = isLevel1Ot ? "Tự động xác nhận: Nhân viên có lịch đăng ký làm thêm giờ (APPROVED_OVERTIME)." : null,
+            DetectedAt = detectedAt,
+            ResolvedAt = isLevel1Ot ? detectedAt : null
         };
 
         dbContext.SecurityIncidents.Add(incident);

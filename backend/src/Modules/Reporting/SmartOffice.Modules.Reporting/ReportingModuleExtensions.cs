@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using SmartOffice.Modules.Reporting.Application.Handlers;
 using SmartOffice.Modules.Reporting.Application.Services;
 using SmartOffice.Modules.Reporting.Infrastructure;
+using SmartOffice.SharedKernel.Contracts;
 using SmartOffice.SharedKernel.Events;
 
 namespace SmartOffice.Modules.Reporting;
@@ -31,6 +32,7 @@ public static class ReportingModuleExtensions
         });
 
         services.AddScoped<IReportingService, ReportingService>();
+        services.AddScoped<IUserLookupContract, ReportingService>();
 
         services.AddScoped<IIntegrationEventHandler<EmployeeRegisteredIntegrationEvent>, EmployeeRegisteredEventHandler>();
         services.AddScoped<IIntegrationEventHandler<AttendanceCheckedIntegrationEvent>, AttendanceCheckedEventHandler>();

@@ -117,7 +117,10 @@ public sealed record SeatStateChangedIntegrationEvent(
     string PreviousState,
     string NewState,
     int DurationSeconds,
-    int ActiveSecondsToday) : IIntegrationEvent;
+    int ActiveSecondsToday,
+    bool IsLunchMuted = false,
+    string? LunchStart = null,
+    string? LunchEnd = null) : IIntegrationEvent;
 
 /// <summary>
 /// Sự kiện phát ra từ Module 3 (Occupancy) khi phát hiện nhân viên rời bàn làm việc quá ngưỡng (15 phút).

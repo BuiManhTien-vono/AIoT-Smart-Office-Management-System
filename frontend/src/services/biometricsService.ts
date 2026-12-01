@@ -5,6 +5,7 @@ import type {
   CreateEmployeeInput,
   RegisterBiometricVectorInput,
   BiometricMediaUploadResponse,
+  BiometricVectorResponse,
   AiExtractFeaturesResponse,
   AiVerifyDuplicateResponse,
   AiGateCheckinResponse,
@@ -171,6 +172,21 @@ export async function reactivateEmployee(
     token,
     signal,
   });
+}
+
+export async function listEmployeeSamples(
+  token: string,
+  employeeId: string,
+  signal?: AbortSignal
+): Promise<BiometricVectorResponse[]> {
+  return apiRequest<BiometricVectorResponse[]>(
+    `/biometrics/employees/${encodeURIComponent(employeeId)}/samples`,
+    {
+      method: 'GET',
+      token,
+      signal,
+    }
+  );
 }
 
 export async function registerBiometricVector(

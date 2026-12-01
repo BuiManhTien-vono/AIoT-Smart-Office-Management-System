@@ -240,6 +240,17 @@ CREATE TABLE IF NOT EXISTS security.security_incidents (
 CREATE INDEX IF NOT EXISTS idx_ot_registrations_date ON security.ot_registrations(ot_date, employee_id);
 CREATE INDEX IF NOT EXISTS idx_security_incidents_status ON security.security_incidents(ticket_status, detected_at DESC);
 
+CREATE TABLE IF NOT EXISTS security.public_holidays (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    holiday_date DATE NOT NULL,
+    name VARCHAR(150) NOT NULL,
+    is_recurring BOOLEAN NOT NULL DEFAULT FALSE,
+    note VARCHAR(255),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_public_holidays_date ON security.public_holidays(holiday_date);
+
 -- =============================================================================
 -- 5. SCHEMA: reporting (Quản lý bởi ReportingDbContext)
 --    Bao gồm: users, daily_department_summaries (Read-Model tổng hợp qua Event Bus)

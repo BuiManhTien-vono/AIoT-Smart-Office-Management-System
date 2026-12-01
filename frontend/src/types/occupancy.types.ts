@@ -85,6 +85,10 @@ export interface Seat {
   currentState: SeatState
   activeSecondsToday: number
   stateUpdatedAt: string
+  hasLunchBreak?: boolean
+  lunchStart?: string | null
+  lunchEnd?: string | null
+  isLunchMuted?: boolean
 }
 
 export interface CreateSeatInput {
@@ -123,6 +127,9 @@ export interface SeatStateChangedEvent {
   newState: SeatState
   durationSeconds: number
   activeSecondsToday: number
+  isLunchMuted?: boolean
+  lunchStart?: string | null
+  lunchEnd?: string | null
 }
 
 export interface ProlongedAbsenceAlertEvent {

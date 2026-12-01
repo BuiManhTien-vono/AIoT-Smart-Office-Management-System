@@ -33,3 +33,11 @@ public sealed class SecurityIncident : BaseEntity
     public DateTimeOffset? ResolvedAt { get; set; }
 }
 
+public sealed class PublicHoliday : BaseEntity
+{
+    public DateOnly HolidayDate { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public bool IsRecurring { get; set; }
+    public string? Note { get; set; }
+}
+

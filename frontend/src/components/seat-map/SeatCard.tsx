@@ -15,10 +15,36 @@ interface Props {
   onClick?: () => void
 }
 
-function isLunchTime(): boolean {
+function parseTimeMinutes(hhmm?: string | null, fallbackMinutes = 720): number {
+  if (!hhmm) return fallbackMinutes
+  const [hStr, mStr] = hhmm.split(':')
+  const h = Number(hStr)
+  const m = Number(mStr)
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return fallbackMinutes
+  return h * 60 + m
+}
+
+function isSeatLunchActive(seat: Seat): { isLunch: boolean; windowLabel: string } {
+  if (seat.hasLunchBreak === false) {
+    return { isLunch: false, windowLabel: '' }
+  }
+  const startLabel = seat.lunchStart || '12:00'
+  const endLabel = seat.lunchEnd || '13:30'
+  const windowLabel = `${startLabel} – ${endLabel}`
+
+  if (seat.isLunchMuted) {
+    return { isLunch: true, windowLabel }
+  }
+
   const now = new Date()
   const totalMinutes = now.getHours() * 60 + now.getMinutes()
-  return totalMinutes >= 720 && totalMinutes <= 810 // 12:00 - 13:30
+  const startMin = parseTimeMinutes(seat.lunchStart, 12 * 60)
+  const endMin = parseTimeMinutes(seat.lunchEnd, 13 * 60 + 30)
+  const isLunch = startMin <= endMin
+    ? totalMinutes >= startMin && totalMinutes <= endMin
+    : totalMinutes >= startMin || totalMinutes <= endMin
+
+  return { isLunch, windowLabel }
 }
 
 function formatDuration(seconds: number): string {
@@ -33,12 +59,12 @@ function formatDuration(seconds: number): string {
 
 export function SeatCard({ seat, onClick }: Props) {
   const [awayElapsedSec, setAwayElapsedSec] = useState<number>(0)
-  const isLunch = isLunchTime()
+  const { isLunch, windowLabel: lunchWindowLabel } = isSeatLunchActive(seat)
 
-  // Đồng hồ đếm thời gian vắng mặt thời gian thực
+  // Đồng hồ đếm thời gian vắng mặt thời gian thực (đóng băng trong giờ nghỉ trưa)
   useEffect(() => {
     const isAway = seat.currentState === 'TEMP_AWAY' || seat.currentState === 'PROLONGED_AWAY'
-    if (!isAway) {
+    if (!isAway || isLunch) {
       return
     }
 
@@ -52,7 +78,7 @@ export function SeatCard({ seat, onClick }: Props) {
     updateElapsed()
     const interval = setInterval(updateElapsed, 1000)
     return () => clearInterval(interval)
-  }, [seat.currentState, seat.stateUpdatedAt])
+  }, [seat.currentState, seat.stateUpdatedAt, isLunch])
 
   // Phân loại kiểu trạng thái & màu sắc
   let cardStatusClass = 'seat-card-empty'
@@ -68,6 +94,14 @@ export function SeatCard({ seat, onClick }: Props) {
     cardStatusClass = 'seat-card-present'
     statusBadgeText = 'Đang có mặt'
     StatusIcon = User
+  } else if (seat.currentState === 'WRONG_SEAT') {
+    cardStatusClass = 'seat-card-wrong'
+    statusBadgeText = 'Sai vị trí'
+    StatusIcon = WarningCircle
+  } else if (isLunch) {
+    cardStatusClass = 'seat-card-lunch'
+    statusBadgeText = 'Nghỉ trưa (Đóng băng)'
+    StatusIcon = Coffee
   } else if (seat.currentState === 'TEMP_AWAY') {
     cardStatusClass = 'seat-card-away'
     statusBadgeText = 'Tạm vắng'
@@ -77,14 +111,6 @@ export function SeatCard({ seat, onClick }: Props) {
     statusBadgeText = 'Rời chỗ quá hạn'
     StatusIcon = Warning
     isWarningPulse = true
-  } else if (seat.currentState === 'WRONG_SEAT') {
-    cardStatusClass = 'seat-card-wrong'
-    statusBadgeText = 'Sai vị trí'
-    StatusIcon = WarningCircle
-  } else if (isLunch) {
-    cardStatusClass = 'seat-card-lunch'
-    statusBadgeText = 'Nghỉ trưa (Đóng băng)'
-    StatusIcon = Coffee
   }
 
   // Tên viết tắt làm Avatar đại diện
@@ -147,6 +173,11 @@ export function SeatCard({ seat, onClick }: Props) {
             <span>Đã ngồi hôm nay:</span>
             <strong>{formatDuration(seat.activeSecondsToday)}</strong>
           </div>
+        ) : isLunch ? (
+          <div className="seat-card-stat stat-lunch">
+            <span>Khung giờ nghỉ:</span>
+            <strong>{lunchWindowLabel}</strong>
+          </div>
         ) : seat.currentState === 'TEMP_AWAY' ? (
           <div className="seat-card-stat stat-away">
             <span>Thời gian rời ghế:</span>
@@ -156,11 +187,6 @@ export function SeatCard({ seat, onClick }: Props) {
           <div className="seat-card-stat stat-alert">
             <span>⚠️ Quá hạn:</span>
             <strong>{formatDuration(awayElapsedSec)}</strong>
-          </div>
-        ) : isLunch ? (
-          <div className="seat-card-stat stat-lunch">
-            <span>Khung giờ nghỉ:</span>
-            <strong>12:00 – 13:30</strong>
           </div>
         ) : (
           <div className="seat-card-stat muted">

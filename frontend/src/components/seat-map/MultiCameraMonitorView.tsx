@@ -24,6 +24,8 @@ import type { Camera, Seat, HeadDetectionPreview, PolygonPoint } from '../../typ
 interface Props {
   cameras: Camera[]
   seats: Seat[]
+  highlightedSeatId?: string | null
+  focusCameraId?: string | null
   onSelectSeat?: (seat: Seat) => void
   onResetCamera?: (cameraCode: string) => Promise<void>
 }
@@ -57,6 +59,7 @@ interface CameraScreenCardProps {
   camera: Camera
   camSeats: Seat[]
   isFocused: boolean
+  highlightedSeatId?: string | null
   resettingCode: string | null
   currentTimeStr: string
   globalAiEnabled: boolean
@@ -69,6 +72,7 @@ function CameraScreenCard({
   camera,
   camSeats,
   isFocused,
+  highlightedSeatId,
   resettingCode,
   currentTimeStr,
   globalAiEnabled,
@@ -305,6 +309,7 @@ function CameraScreenCard({
           'EMPTY'
 
         const isHovered = hoveredSeatId === seat.id
+        const isHighlighted = highlightedSeatId === seat.id
 
         let strokeColor = '#94a3b8'
         let fillColor = isHovered ? 'rgba(148, 163, 184, 0.38)' : 'rgba(148, 163, 184, 0.18)'
@@ -324,6 +329,16 @@ function CameraScreenCard({
           stateShort = 'QUÁ HẠN'
         }
 
+        if (isHighlighted) {
+          strokeColor = '#facc15'
+          fillColor = 'rgba(250, 204, 21, 0.34)'
+        }
+
+        ctx.save()
+        if (isHighlighted) {
+          ctx.shadowColor = '#facc15'
+          ctx.shadowBlur = 16
+        }
         ctx.beginPath()
         pts.forEach((pt, idx) => {
           const px = pt.x * width
@@ -336,8 +351,9 @@ function CameraScreenCard({
         ctx.fillStyle = fillColor
         ctx.fill()
         ctx.strokeStyle = strokeColor
-        ctx.lineWidth = isHovered ? 3 : 2
+        ctx.lineWidth = isHighlighted ? 4 : (isHovered ? 3 : 2)
         ctx.stroke()
+        ctx.restore()
 
         // Vẽ nhãn thông tin bàn tại tâm đa giác
         const xs = pts.map(p => p.x * width)
@@ -413,7 +429,7 @@ function CameraScreenCard({
         ctx.fillText(confLabel, bx + 4, Math.max(8, by - 8))
       })
     }
-  }, [camSeats, detectedHeads, hoveredSeatId, isAiRunning, localSeatStates, showPolygons])
+  }, [camSeats, detectedHeads, hoveredSeatId, highlightedSeatId, isAiRunning, localSeatStates, showPolygons])
 
   const getSeatAtCanvasEvent = useCallback(
     (e: React.MouseEvent<HTMLCanvasElement>): Seat | null => {
@@ -744,7 +760,7 @@ function CameraScreenCard({
                   <button
                     type="button"
                     key={seat.id}
-                    className={`camera-seat-chip ${stateClass}`}
+                    className={`camera-seat-chip ${stateClass} ${highlightedSeatId === seat.id ? 'is-highlighted' : ''}`}
                     onMouseEnter={() => setHoveredSeatId(seat.id)}
                     onMouseLeave={() => setHoveredSeatId(null)}
                     onClick={() => onSelectSeat?.(seat)}
@@ -772,11 +788,19 @@ function CameraScreenCard({
 export function MultiCameraMonitorView({
   cameras,
   seats,
+  highlightedSeatId,
+  focusCameraId,
   onSelectSeat,
   onResetCamera,
 }: Props) {
   const [layout, setLayout] = useState<GridLayout>('auto')
-  const [focusedCameraId, setFocusedCameraId] = useState<string | null>(null)
+  const [focusedCameraId, setFocusedCameraId] = useState<string | null>(focusCameraId ?? null)
+
+  useEffect(() => {
+    if (focusCameraId !== undefined) {
+      setFocusedCameraId(focusCameraId)
+    }
+  }, [focusCameraId])
   const [resettingCode, setResettingCode] = useState<string | null>(null)
   const [filterCameraType, setFilterCameraType] = useState<'ALL' | 'DESK' | 'GATE'>('ALL')
   const [onlyOnline, setOnlyOnline] = useState(true)
@@ -979,6 +1003,7 @@ export function MultiCameraMonitorView({
                 camera={camera}
                 camSeats={camSeats}
                 isFocused={isFocused}
+                highlightedSeatId={highlightedSeatId}
                 resettingCode={resettingCode}
                 currentTimeStr={currentTimeStr}
                 globalAiEnabled={globalAiEnabled}

@@ -286,29 +286,27 @@ export function FaceEnrollmentModal({
     setErrorMessage(null);
 
     try {
-      let sampleKey = `biometrics/${employee.employeeCode.toLowerCase()}/samples/${pose.toLowerCase()}_${Date.now()}.jpg`;
-      if (capturedBlob) {
-        try {
-          const sampleUpload = await uploadBiometricSampleImage(
-            token,
-            employee.id,
-            capturedBlob,
-            pose
-          );
-          if (sampleUpload?.objectKey) {
-            sampleKey = sampleUpload.objectKey;
-          }
-          if (pose === 'FRONTAL' || !employee.avatarObjectKey) {
-            await uploadEmployeeAvatar(token, employee.id, capturedBlob);
-          }
-        } catch (uploadErr) {
-          console.warn('Không thể tải ảnh mẫu lên kho lưu trữ R2:', uploadErr);
-        }
+      if (!capturedBlob) {
+        throw new Error('Không tìm thấy ảnh chụp khuôn mặt để tải lên Cloudflare R2.');
+      }
+
+      const sampleUpload = await uploadBiometricSampleImage(
+        token,
+        employee.id,
+        capturedBlob,
+        pose
+      );
+      if (!sampleUpload?.objectKey) {
+        throw new Error('Kho lưu trữ R2 không trả về khóa đối tượng ảnh mẫu.');
+      }
+
+      if (pose === 'FRONTAL' || !employee.avatarObjectKey) {
+        await uploadEmployeeAvatar(token, employee.id, capturedBlob);
       }
 
       await registerBiometricVector(token, employee.id, {
         embeddingVector: extractedVector,
-        sampleImageKey: sampleKey,
+        sampleImageKey: sampleUpload.objectKey,
         poseLabel: pose,
         qualityScore: blurScore ? Math.max(blurScore, 20.0) : 120.0,
       });

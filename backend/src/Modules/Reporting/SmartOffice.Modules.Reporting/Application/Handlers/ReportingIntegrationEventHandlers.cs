@@ -322,7 +322,7 @@ public sealed class SecurityIncidentDetectedEventHandler(ReportingDbContext dbCo
         SecurityIncidentDetectedIntegrationEvent integrationEvent,
         CancellationToken cancellationToken = default)
     {
-        if (!integrationEvent.DepartmentId.HasValue)
+        if (integrationEvent.AlertLevel == "LEVEL_1_OT" || !integrationEvent.DepartmentId.HasValue)
         {
             return;
         }

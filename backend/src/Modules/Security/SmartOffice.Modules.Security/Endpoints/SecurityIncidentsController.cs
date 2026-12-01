@@ -10,10 +10,45 @@ namespace SmartOffice.Modules.Security.Endpoints;
 public sealed class SecurityIncidentsController(ISecurityIncidentService incidentService) : ControllerBase
 {
     [HttpGet("night-guard/status")]
-    public IActionResult GetNightGuardStatus([FromQuery] DateTimeOffset? checkTimeUtc)
+    public async Task<IActionResult> GetNightGuardStatus(
+        [FromQuery] DateTimeOffset? checkTimeUtc,
+        CancellationToken ct = default)
     {
-        var status = incidentService.CheckNightGuardStatus(checkTimeUtc);
+        var status = await incidentService.CheckNightGuardStatusAsync(checkTimeUtc, ct);
         return Ok(status);
+    }
+
+    [HttpGet("holidays")]
+    public async Task<IActionResult> GetHolidays(CancellationToken ct = default)
+    {
+        var list = await incidentService.GetHolidaysAsync(ct);
+        return Ok(list);
+    }
+
+    [HttpPost("holidays")]
+    public async Task<IActionResult> CreateHoliday(
+        [FromBody] CreatePublicHolidayRequest request,
+        CancellationToken ct = default)
+    {
+        var result = await incidentService.CreateHolidayAsync(request, ct);
+        if (result.IsFailure)
+        {
+            return BadRequest(new { code = result.Error.Code, message = result.Error.Message });
+        }
+
+        return Created($"/api/v1/security/holidays/{result.Value.Id}", result.Value);
+    }
+
+    [HttpDelete("holidays/{id:guid}")]
+    public async Task<IActionResult> DeleteHoliday(Guid id, CancellationToken ct = default)
+    {
+        var result = await incidentService.DeleteHolidayAsync(id, ct);
+        if (result.IsFailure)
+        {
+            return NotFound(new { code = result.Error.Code, message = result.Error.Message });
+        }
+
+        return NoContent();
     }
 
     [HttpGet("incidents")]

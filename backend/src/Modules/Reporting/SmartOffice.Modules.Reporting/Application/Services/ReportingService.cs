@@ -5,6 +5,7 @@ using SmartOffice.Modules.Reporting.Application.DTOs;
 using SmartOffice.Modules.Reporting.Domain;
 using SmartOffice.Modules.Reporting.Infrastructure;
 using SmartOffice.SharedKernel.Common;
+using SmartOffice.SharedKernel.Contracts;
 using SmartOffice.SharedKernel.Security;
 
 namespace SmartOffice.Modules.Reporting.Application.Services;
@@ -15,7 +16,7 @@ namespace SmartOffice.Modules.Reporting.Application.Services;
 /// - Cô lập dữ liệu theo phòng ban đối với vai trò DEPT_LEAD.
 /// - Tổng hợp báo cáo chuyên cần, hiện diện chỗ ngồi, sự cố an ninh theo ngày/tháng và kết xuất báo cáo (US-REP-02, FR-ADM-03).
 /// </summary>
-public sealed class ReportingService(ReportingDbContext dbContext) : IReportingService
+public sealed class ReportingService(ReportingDbContext dbContext) : IReportingService, IUserLookupContract
 {
     public static readonly HashSet<string> AllowedRoles = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -300,6 +301,15 @@ public sealed class ReportingService(ReportingDbContext dbContext) : IReportingS
             user.DepartmentId,
             JwtSigningKey,
             TokenExpirySeconds);
+    }
+
+    public async Task<string?> GetUserFullNameAsync(Guid userId, CancellationToken cancellationToken = default)
+    {
+        return await dbContext.Users
+            .AsNoTracking()
+            .Where(u => u.Id == userId)
+            .Select(u => u.FullName)
+            .FirstOrDefaultAsync(cancellationToken);
     }
 
     private static AppUserResponse MapUser(AppUser user)

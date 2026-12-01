@@ -13,6 +13,7 @@ public sealed class SecurityDbContext(DbContextOptions<SecurityDbContext> option
 
     public DbSet<OtRegistration> OtRegistrations => Set<OtRegistration>();
     public DbSet<SecurityIncident> SecurityIncidents => Set<SecurityIncident>();
+    public DbSet<PublicHoliday> PublicHolidays => Set<PublicHoliday>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -59,6 +60,20 @@ public sealed class SecurityDbContext(DbContextOptions<SecurityDbContext> option
             entity.Ignore(x => x.CreatedAt);
             entity.Ignore(x => x.UpdatedAt);
             entity.HasIndex(x => new { x.TicketStatus, x.DetectedAt });
+        });
+
+        modelBuilder.Entity<PublicHoliday>(entity =>
+        {
+            entity.ToTable("public_holidays");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.HolidayDate).HasColumnName("holiday_date");
+            entity.Property(x => x.Name).HasColumnName("name").HasMaxLength(150).IsRequired();
+            entity.Property(x => x.IsRecurring).HasColumnName("is_recurring");
+            entity.Property(x => x.Note).HasColumnName("note").HasMaxLength(255);
+            entity.Property(x => x.CreatedAt).HasColumnName("created_at");
+            entity.Ignore(x => x.UpdatedAt);
+            entity.HasIndex(x => x.HolidayDate);
         });
     }
 }

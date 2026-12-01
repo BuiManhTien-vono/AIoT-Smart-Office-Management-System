@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using SmartOffice.SharedKernel.Storage;
 
 namespace SmartOffice.WebApi.Middleware;
 
@@ -15,6 +16,25 @@ public sealed class GlobalExceptionMiddleware(
         try
         {
             await next(context);
+        }
+        catch (ObjectStorageUploadException ex)
+        {
+            logger.LogError(ex, "Lỗi đẩy tệp lên Object Storage (R2/S3) tại {Path}", context.Request.Path);
+
+            context.Response.ContentType = "application/json";
+            context.Response.StatusCode = (int)HttpStatusCode.BadGateway;
+
+            var response = new
+            {
+                status = context.Response.StatusCode,
+                code = "OBJECT_STORAGE_UPLOAD_FAILED",
+                error = "BAD_GATEWAY",
+                message = "Không thể lưu trữ ảnh lên Cloudflare R2 / Object Storage.",
+                detail = ex.Message,
+                timestamp = DateTimeOffset.UtcNow
+            };
+
+            await context.Response.WriteAsync(JsonSerializer.Serialize(response));
         }
         catch (Exception ex)
         {

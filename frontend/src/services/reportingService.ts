@@ -877,9 +877,9 @@ export function buildSecurityOtReportSummary(params: {
 
   const periodOt = otRegistrations.filter(ot => ot.otDate >= fromDate && ot.otDate <= toDate)
 
-  const level1ApprovedOt = periodIncidents.filter(i => i.alertLevel === 'LEVEL_1_APPROVED_OT').length
-  const level2Unauthorized = periodIncidents.filter(i => i.alertLevel === 'LEVEL_2_UNAUTHORIZED_PRESENCE').length
-  const level3Breach = periodIncidents.filter(i => i.alertLevel === 'LEVEL_3_SECURITY_BREACH').length
+  const level1ApprovedOt = periodIncidents.filter(i => i.alertLevel === 'LEVEL_1_OT').length
+  const level2Unauthorized = periodIncidents.filter(i => i.alertLevel === 'LEVEL_2_UNAUTH').length
+  const level3Breach = periodIncidents.filter(i => i.alertLevel === 'LEVEL_3_BREACH').length
   const spoofingAttempts = periodIncidents.filter(i => i.alertLevel === 'SPOOFING_ATTEMPT').length
 
   const openCount = periodIncidents.filter(i => i.ticketStatus === 'OPEN').length
@@ -1082,9 +1082,9 @@ const EXCEL_SEAT_LABELS: Record<string, string> = {
 }
 
 const EXCEL_ALERT_LABELS: Record<string, string> = {
-  LEVEL_1_APPROVED_OT: 'Mức 1 · OT hợp lệ',
-  LEVEL_2_UNAUTHORIZED_PRESENCE: 'Mức 2 · Ngoài giờ chưa OT',
-  LEVEL_3_SECURITY_BREACH: 'Mức 3 · Xâm nhập người lạ',
+  LEVEL_1_OT: 'Mức 1 · OT hợp lệ',
+  LEVEL_2_UNAUTH: 'Mức 2 · Ngoài giờ chưa OT',
+  LEVEL_3_BREACH: 'Mức 3 · Xâm nhập người lạ',
   SPOOFING_ATTEMPT: 'Giả mạo sinh trắc (Spoofing)',
 }
 
@@ -1935,10 +1935,10 @@ export function exportMultiSheetExcelWorkbook(payload: MultiSheetExcelReportPayl
   )
 
   incidents.forEach((inc, idx) => {
-    const isCritical = inc.alertLevel === 'LEVEL_3_SECURITY_BREACH' || inc.alertLevel === 'SPOOFING_ATTEMPT' || inc.ticketStatus === 'OPEN'
+    const isCritical = inc.alertLevel === 'LEVEL_3_BREACH' || inc.alertLevel === 'SPOOFING_ATTEMPT' || inc.ticketStatus === 'OPEN'
     const tone = isCritical
       ? 'RowDanger'
-      : inc.alertLevel === 'LEVEL_2_UNAUTHORIZED_PRESENCE'
+      : inc.alertLevel === 'LEVEL_2_UNAUTH'
         ? 'RowWarning'
         : 'RowInfo'
     sheet4Rows.push(

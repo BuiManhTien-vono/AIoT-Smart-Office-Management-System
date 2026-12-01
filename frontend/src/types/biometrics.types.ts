@@ -82,6 +82,7 @@ export interface BiometricVectorResponse {
   poseLabel: string
   vectorDimension: number
   createdAt: string
+  sampleImagePresignedUrl?: string | null
 }
 
 export interface AiExtractFeaturesResponse {

@@ -249,6 +249,25 @@ class VideoStreamProcessor:
                         force_immediate=has_alerts
                     )
 
+                    if detections:
+                        if not hasattr(self, "_night_guard_scanner") or self._night_guard_scanner is None:
+                            from .night_guard import NightGuardScanner
+                            self._night_guard_scanner = NightGuardScanner(backend_client=self.backend_client)
+
+                        def _upload_level3_clip(inc_id: str, _cam: str) -> None:
+                            clip_bytes = self.ring_buffer.export_clip_bytes(fps=15.0)
+                            if clip_bytes:
+                                self.backend_client.upload_security_incident_evidence_async(
+                                    inc_id, clip_bytes, "VIDEO_CLIP"
+                                )
+
+                        self._night_guard_scanner.scan_if_active(
+                            frame=frame,
+                            detections=detections,
+                            camera_code=self.camera_code,
+                            on_level3_incident=_upload_level3_clip,
+                        )
+
                 # 4. Vẽ Dashboard trực quan
                 if display_window:
                     annotated = self._render_ui(frame, detections, seat_statuses, current_fps, latency_ms)

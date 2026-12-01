@@ -109,6 +109,93 @@ class TestOccupancyModule(unittest.TestCase):
         detections = detector.predict(dummy)
         self.assertIsInstance(detections, list)
 
+    def test_lunchtime_mute_freezes_away_duration_utc_plus_7(self):
+        from datetime import datetime, timezone
+        test_seat = SeatBox(
+            seat_id="SEAT_LUNCH",
+            seat_name="Bàn Ăn Trưa",
+            normalized_box=[0.1, 0.1, 0.5, 0.5],
+        )
+        pipeline = OccupancyPipeline(
+            seats=[test_seat],
+            away_alert_sec=10.0,
+            lunch_start="12:00",
+            lunch_end="13:30",
+        )
+        t_morning = datetime(2026, 11, 10, 4, 59, 0, tzinfo=timezone.utc).timestamp()  # 11:59 VN
+        head = HeadDetection(
+            bbox_pixel=(100, 100, 150, 150),
+            bbox_normalized=(0.2, 0.2, 0.4, 0.4),
+            center_pixel=(125, 125),
+            center_normalized=(0.3, 0.3),
+            confidence=0.95,
+            class_id=0,
+        )
+        pipeline.process_frame([head], current_time=t_morning)
+
+        # 12:30 VN (05:30 UTC) -> vắng 120s nhưng đang giờ nghỉ trưa -> đóng băng TEMP_AWAY, is_alert=False
+        t_lunch_1 = datetime(2026, 11, 10, 5, 30, 0, tzinfo=timezone.utc).timestamp()
+        t_lunch_2 = t_lunch_1 + 120.0
+        res1 = pipeline.process_frame([], current_time=t_lunch_1)
+        res2 = pipeline.process_frame([], current_time=t_lunch_2)
+        self.assertTrue(res2[0]["is_lunch_muted"])
+        self.assertEqual(res2[0]["status"], SeatStatus.TEMP_AWAY.value)
+        self.assertFalse(res2[0]["is_alert"])
+        self.assertEqual(res1[0]["away_duration_sec"], res2[0]["away_duration_sec"])
+
+    def test_night_guard_scanner_and_ring_buffer_clip(self):
+        from shared.utils.ring_buffer import CircularRingBuffer
+        from modules.occupancy.night_guard import NightGuardScanner
+
+        buf = CircularRingBuffer(capacity=10)
+        for _ in range(5):
+            buf.append(np.zeros((120, 160, 3), dtype=np.uint8))
+        clip_bytes = buf.export_clip_bytes(fps=10.0)
+        self.assertIsNotNone(clip_bytes)
+        self.assertGreater(len(clip_bytes), 0)
+
+        class FakeBackend:
+            def __init__(self):
+                self.reported = []
+                self.uploads = []
+
+            def get_night_guard_status(self):
+                return {"isNightGuardActive": True}
+
+            def report_security_incident(self, **kwargs):
+                self.reported.append(kwargs)
+                return {"id": "11111111-1111-1111-1111-111111111111", "alertLevel": "LEVEL_3_BREACH"}
+
+            def upload_security_incident_evidence_async(self, inc_id, data, ev_type):
+                self.uploads.append((inc_id, ev_type, len(data)))
+
+        class FakePipeline:
+            class _Det:
+                @staticmethod
+                def detect(_frame):
+                    return []
+            detector = _Det()
+
+        fake_backend = FakeBackend()
+        scanner = NightGuardScanner(
+            backend_client=fake_backend,
+            cooldown_seconds=60.0,
+            face_pipeline_factory=lambda: FakePipeline(),
+        )
+        level3_callbacks = []
+        frame = np.zeros((120, 160, 3), dtype=np.uint8)
+        det = HeadDetection((10, 10, 40, 40), (0.1, 0.1, 0.3, 0.3), (25, 25), (0.2, 0.2), 0.9, 0)
+        res = scanner.scan_if_active(
+            frame=frame,
+            detections=[det],
+            camera_code="CAM_LOBBY",
+            on_level3_incident=lambda inc_id, cam: level3_callbacks.append((inc_id, cam)),
+        )
+        self.assertIsNotNone(res)
+        self.assertEqual(len(fake_backend.reported), 1)
+        self.assertEqual(len(level3_callbacks), 1)
+        self.assertEqual(fake_backend.uploads[0][1], "SNAPSHOT")
+
 
 if __name__ == "__main__":
     unittest.main()

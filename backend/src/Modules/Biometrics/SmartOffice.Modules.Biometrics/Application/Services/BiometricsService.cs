@@ -497,6 +497,49 @@ public sealed class BiometricsService(
             "UNKNOWN"));
     }
 
+    public async Task<Result<IReadOnlyList<BiometricVectorResponse>>> GetEmployeeBiometricSamplesAsync(
+        Guid employeeId,
+        CancellationToken ct = default)
+    {
+        var exists = await dbContext.Employees.AnyAsync(e => e.Id == employeeId, ct);
+        if (!exists)
+        {
+            return Result.Failure<IReadOnlyList<BiometricVectorResponse>>(
+                new Error("EMPLOYEE_NOT_FOUND", "Không tìm thấy hồ sơ nhân viên trong hệ thống."));
+        }
+
+        var vectors = await dbContext.BiometricVectors
+            .AsNoTracking()
+            .Where(v => v.EmployeeId == employeeId)
+            .OrderByDescending(v => v.CreatedAt)
+            .ToListAsync(ct);
+
+        var responses = new List<BiometricVectorResponse>(vectors.Count);
+        foreach (var v in vectors)
+        {
+            string? sampleUrl = null;
+            if (!string.IsNullOrWhiteSpace(v.SampleImageKey))
+            {
+                sampleUrl = await objectStorage.GetPresignedUrlAsync(
+                    v.SampleImageKey,
+                    DefaultPresignedExpiryMinutes,
+                    ct);
+            }
+
+            responses.Add(new BiometricVectorResponse(
+                v.Id,
+                v.EmployeeId,
+                v.SampleImageKey,
+                v.QualityScore,
+                v.PoseLabel,
+                v.EmbeddingVector.Length,
+                v.CreatedAt,
+                sampleUrl));
+        }
+
+        return Result.Success<IReadOnlyList<BiometricVectorResponse>>(responses);
+    }
+
     private async Task<EmployeeResponse> MapEmployeeResponseAsync(
         Employee employee,
         string departmentCode,

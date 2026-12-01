@@ -1,9 +1,9 @@
 export type TicketStatus = 'OPEN' | 'ACKNOWLEDGED' | 'FALSE_ALARM'
 
 export type AlertLevel =
-  | 'LEVEL_1_APPROVED_OT'
-  | 'LEVEL_2_UNAUTHORIZED_PRESENCE'
-  | 'LEVEL_3_SECURITY_BREACH'
+  | 'LEVEL_1_OT'
+  | 'LEVEL_2_UNAUTH'
+  | 'LEVEL_3_BREACH'
   | 'SPOOFING_ATTEMPT'
 
 export type IncidentType =
@@ -35,9 +35,26 @@ export interface SecurityIncident {
   ticketStatus: TicketStatus | string
   resolutionNote?: string | null
   resolvedByUserId?: string | null
+  resolvedByName?: string | null
   detectedAt: string
   resolvedAt?: string | null
   actionSummary: string
+}
+
+export interface PublicHoliday {
+  id: string
+  holidayDate: string
+  name: string
+  isRecurring: boolean
+  note?: string | null
+  createdAt: string
+}
+
+export interface CreatePublicHolidayRequest {
+  holidayDate: string
+  name: string
+  isRecurring: boolean
+  note?: string
 }
 
 export interface NightGuardStatus {

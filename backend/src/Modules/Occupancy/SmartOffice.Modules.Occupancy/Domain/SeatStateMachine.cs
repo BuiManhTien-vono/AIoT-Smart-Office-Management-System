@@ -40,7 +40,8 @@ public static class SeatStateMachine
         TimeOnly? LunchEnd = null,
         bool HasApprovedExemption = false,
         bool IsPaidExemption = false,
-        string? ExemptionLeaveType = null);
+        string? ExemptionLeaveType = null,
+        bool? HasLunchBreak = null);
 
     public sealed record StateEvaluationOutcome(
         string PreviousState,
@@ -81,10 +82,16 @@ public static class SeatStateMachine
         }
 
         var elapsedSeconds = Math.Max(0, (int)Math.Floor(elapsedSecondsRaw));
-        var lunchStart = ctx.LunchStart ?? DefaultLunchStart;
-        var lunchEnd = ctx.LunchEnd ?? DefaultLunchEnd;
-        var currentTimeOfDay = TimeOnly.FromDateTime(ctx.CapturedAtUtc.DateTime);
-        var isLunchWindow = currentTimeOfDay >= lunchStart && currentTimeOfDay <= lunchEnd;
+        var currentTimeOfDay = VietnamDateTime.ToVietnamTimeOnly(ctx.CapturedAtUtc);
+        bool isLunchWindow = false;
+        if (ctx.HasLunchBreak != false)
+        {
+            var lunchStart = ctx.LunchStart ?? DefaultLunchStart;
+            var lunchEnd = ctx.LunchEnd ?? DefaultLunchEnd;
+            isLunchWindow = lunchStart <= lunchEnd
+                ? currentTimeOfDay >= lunchStart && currentTimeOfDay <= lunchEnd
+                : currentTimeOfDay >= lunchStart || currentTimeOfDay <= lunchEnd;
+        }
 
         // 2. Trường hợp CÓ NGƯỜI NGỒI TẠI BÀN (IsOccupied == true)
         if (ctx.IsOccupied)
@@ -251,8 +258,10 @@ public static class SeatStateMachine
 
             if (isLunchWindow)
             {
-                // Trong giờ nghỉ trưa (12:00 - 13:30): tạm ngắt chuyển sang PROLONGED_AWAY, giữ ở TEMP_AWAY
+                // Trong giờ nghỉ trưa: tạm ngắt chuyển sang PROLONGED_AWAY, giữ ở TEMP_AWAY
                 bool changedToTempInLunch = prevState != StateTempAway;
+                var effectiveLunchStart = ctx.LunchStart ?? DefaultLunchStart;
+                var effectiveLunchEnd = ctx.LunchEnd ?? DefaultLunchEnd;
                 return new StateEvaluationOutcome(
                     PreviousState: prevState,
                     NewState: StateTempAway,
@@ -264,7 +273,7 @@ public static class SeatStateMachine
                     IsLunchMuted: true,
                     ProlongedAbsenceAlertTriggered: false,
                     WrongSeatAlertTriggered: false,
-                    Message: "Đang trong khung giờ nghỉ trưa (12:00 - 13:30): Tạm ngắt cảnh báo vắng mặt quá hạn (Lunchtime Mute).");
+                    Message: $"Đang trong khung giờ nghỉ trưa ({effectiveLunchStart:HH:mm} - {effectiveLunchEnd:HH:mm}): Tạm ngắt cảnh báo vắng mặt quá hạn (Lunchtime Mute).");
             }
 
             bool changedToProlonged = prevState != StateProlongedAway;

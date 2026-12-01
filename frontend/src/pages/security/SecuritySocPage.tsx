@@ -1,48 +1,122 @@
-import { 
-  ArrowClockwise, 
-  CalendarBlank, 
-  CheckCircle, 
-  Clock, 
-  Eye, 
-  MagnifyingGlassPlus, 
-  PaperPlaneTilt, 
-  Plus, 
-  ShieldCheck, 
-  ShieldWarning, 
-  WarningCircle, 
-  X 
+import {
+  ArrowClockwise,
+  CalendarBlank,
+  CheckCircle,
+  Clock,
+  Eye,
+  FilmStrip,
+  MagnifyingGlassPlus,
+  PaperPlaneTilt,
+  Plus,
+  ShieldCheck,
+  ShieldWarning,
+  SpeakerHigh,
+  SpeakerSlash,
+  Trash,
+  VideoCamera,
+  WarningCircle,
+  X,
 } from '@phosphor-icons/react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { listEmployees } from '../../services/biometricsService'
+import { listCameras } from '../../services/occupancyService'
 import type { Employee } from '../../types/biometrics.types'
-import { 
-  createOtRegistration, 
-  formatMediaUrl, 
+import type { Camera } from '../../types/occupancy.types'
+import {
+  createOtRegistration,
+  createPublicHoliday,
+  deletePublicHoliday,
+  formatMediaUrl,
   getIncidentSnapshotFallbackUrl,
-  getNightGuardStatus, 
-  listOtRegistrations, 
-  listSecurityIncidents, 
-  resolveSecurityIncident, 
-  updateOtApprovalStatus 
+  getNightGuardStatus,
+  listOtRegistrations,
+  listPublicHolidays,
+  listSecurityIncidents,
+  resolveSecurityIncident,
+  updateOtApprovalStatus,
 } from '../../services/securityService'
 import { signalrService } from '../../services/signalrService'
 import type { Session } from '../../types/auth.types'
-import type { 
-  AlertLevel, 
+import type {
+  AlertLevel,
   IncidentSeverity,
-  NightGuardStatus, 
-  OtRegistration, 
-  SecurityIncident 
+  NightGuardStatus,
+  OtRegistration,
+  PublicHoliday,
+  SecurityIncident,
 } from '../../types/security.types'
 import './security-soc.css'
 
+const DEFAULT_ACK_NOTE =
+  'Đã kiểm tra hiện trường: Nhân sự hợp lệ hoặc sự vụ đã được đội an ninh lập biên bản xác minh.'
+const DEFAULT_FALSE_ALARM_NOTE =
+  'Báo động nhầm: Hình ảnh nhận diện sai hoặc góc quét camera nhiễu ngoài giờ.'
+
+const QUICK_ACK_TAGS = [
+  'Đã cử bảo vệ kiểm tra hiện trường',
+  'Nhân sự làm việc có xác nhận quản lý',
+  'Đã nhắc nhở nhân viên check-in tại Kiosk',
+  'Đã lập biên bản xử lý sự cố ban đêm',
+]
+
+const QUICK_FALSE_ALARM_TAGS = [
+  'Nhân viên đã đăng ký OT bổ sung',
+  'Góc camera ngược sáng / bóng đổ gây nhận diện nhầm',
+  'Bảo vệ / lao công trực vệ sinh theo lịch',
+  'Đang trong thời gian thử nghiệm hệ thống',
+]
+
+function normalizeCameraPreviewUrl(source?: string | null): string | null {
+  if (!source) return null
+  const s = source.trim()
+  if (!/^https?:\/\//i.test(s)) return null
+  if (/^https?:\/\/[^/]+:(8080|4747)\/?$/i.test(s)) {
+    return s.replace(/\/?$/, '/video')
+  }
+  return s
+}
+
+function playSecurityAlarm(level: string): void {
+  if (typeof window === 'undefined' || level === 'LEVEL_1_OT') return
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+  if (!AudioCtx) return
+
+  try {
+    const ctx = new AudioCtx()
+    const isCritical = level === 'LEVEL_3_BREACH' || level === 'SPOOFING_ATTEMPT'
+    const freqs = isCritical ? [880, 660, 880] : [540, 540]
+    const now = ctx.currentTime
+    freqs.forEach((freq, idx) => {
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+      osc.type = isCritical ? 'sawtooth' : 'triangle'
+      osc.frequency.setValueAtTime(freq, now + idx * 0.22)
+      gain.gain.setValueAtTime(isCritical ? 0.14 : 0.1, now + idx * 0.22)
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.22 + 0.18)
+      osc.connect(gain)
+      gain.connect(ctx.destination)
+      osc.start(now + idx * 0.22)
+      osc.stop(now + idx * 0.22 + 0.19)
+    })
+    window.setTimeout(() => {
+      void ctx.close().catch(() => undefined)
+    }, freqs.length * 240 + 250)
+  } catch {
+    // Trình duyệt chưa có user interaction cho Web Audio
+  }
+}
+
 export function SecuritySocPage({ session }: { session: Session }) {
-  const [activeTab, setActiveTab] = useState<'incidents' | 'ot'>('incidents')
+  const [activeTab, setActiveTab] = useState<'incidents' | 'ot' | 'holidays'>('incidents')
   const [tabSlideDir, setTabSlideDir] = useState<'subtab-slide-right' | 'subtab-slide-left'>('subtab-slide-right')
 
-  const handleTabChange = (nextTab: 'incidents' | 'ot') => {
+  const handleTabChange = (nextTab: 'incidents' | 'ot' | 'holidays') => {
     if (nextTab === activeTab) return
-    setTabSlideDir(nextTab === 'ot' ? 'subtab-slide-right' : 'subtab-slide-left')
+    const order = ['incidents', 'ot', 'holidays'] as const
+    setTabSlideDir(order.indexOf(nextTab) >= order.indexOf(activeTab) ? 'subtab-slide-right' : 'subtab-slide-left')
     setActiveTab(nextTab)
   }
   const [loading, setLoading] = useState(false)
@@ -52,6 +126,8 @@ export function SecuritySocPage({ session }: { session: Session }) {
   const [nightGuard, setNightGuard] = useState<NightGuardStatus | null>(null)
   const [incidents, setIncidents] = useState<SecurityIncident[]>([])
   const [otList, setOtList] = useState<OtRegistration[]>([])
+  const [holidays, setHolidays] = useState<PublicHoliday[]>([])
+  const [cameras, setCameras] = useState<Camera[]>([])
   const [employees, setEmployees] = useState<Array<{ id: string; fullName: string; employeeCode: string }>>([])
 
   // Bộ lọc Sự cố
@@ -59,7 +135,22 @@ export function SecuritySocPage({ session }: { session: Session }) {
   const [alertLevelFilter, setAlertLevelFilter] = useState<string>('ALL')
   const [incidentTypeFilter, setIncidentTypeFilter] = useState<string>('ALL')
 
-  // Real-time Toast cảnh báo (Trực quan, không âm thanh)
+  // Âm thanh cảnh báo, Video Wall & Spotlight khẩn cấp
+  const [soundMuted, setSoundMuted] = useState<boolean>(false)
+  const soundMutedRef = useRef<boolean>(false)
+  const [showVideoWall, setShowVideoWall] = useState<boolean>(false)
+  const [spotlightAlert, setSpotlightAlert] = useState<{
+    id: string
+    incidentId?: string
+    cameraId?: string
+    seatCode?: string
+    alertLevel: string
+    incidentType?: string
+    message: string
+    timestamp: Date
+  } | null>(null)
+
+  // Real-time Toast cảnh báo
   const [realtimeToast, setRealtimeToast] = useState<{
     id: string
     message: string
@@ -68,29 +159,43 @@ export function SecuritySocPage({ session }: { session: Session }) {
     seatCode?: string
   } | null>(null)
 
+  // Form thêm ngày lễ
+  const [holidayDate, setHolidayDate] = useState<string>(new Date().toISOString().slice(0, 10))
+  const [holidayName, setHolidayName] = useState<string>('')
+  const [holidayRecurring, setHolidayRecurring] = useState<boolean>(false)
+  const [holidayNote, setHolidayNote] = useState<string>('')
+  const [submittingHoliday, setSubmittingHoliday] = useState<boolean>(false)
+
   // Bộ lọc OT
   const todayStr = new Date().toISOString().slice(0, 10)
   const [otDateFilter, setOtDateFilter] = useState<string>(todayStr)
   const [otStatusFilter, setOtStatusFilter] = useState<string>('ALL')
 
-  // Dialog Xử lý Ticket (Chỉ lập biên bản hoặc báo động giả, không khóa quyền chấm công)
+  // Dialog Xử lý Ticket
   const [resolvingIncident, setResolvingIncident] = useState<SecurityIncident | null>(null)
   const [resolveType, setResolveType] = useState<'ACKNOWLEDGED' | 'FALSE_ALARM'>('ACKNOWLEDGED')
   const [resolutionNote, setResolutionNote] = useState('')
   const [submittingResolve, setSubmittingResolve] = useState(false)
 
-  // Lightbox xem ảnh Snapshot
-  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null)
-  const [lightboxIncidentId, setLightboxIncidentId] = useState<string | null>(null)
+  // Lightbox xem ảnh Snapshot & Video bằng chứng 10s
+  const [lightboxData, setLightboxData] = useState<{
+    snapshotUrl: string
+    videoUrl?: string | null
+    incidentId: string
+    mode: 'image' | 'video'
+  } | null>(null)
 
-  const openLightbox = (url: string, incidentId: string) => {
-    setLightboxUrl(url)
-    setLightboxIncidentId(incidentId)
+  const openLightbox = (
+    url: string,
+    incidentId: string,
+    videoUrl?: string | null,
+    mode: 'image' | 'video' = 'image'
+  ) => {
+    setLightboxData({ snapshotUrl: url, videoUrl, incidentId, mode })
   }
 
   const closeLightbox = () => {
-    setLightboxUrl(null)
-    setLightboxIncidentId(null)
+    setLightboxData(null)
   }
 
   // Dialog Đăng ký OT
@@ -170,10 +275,40 @@ export function SecuritySocPage({ session }: { session: Session }) {
     }
   }, [token])
 
+  // Tải danh sách Camera (cho Spotlight & Video Wall)
+  const loadCameraList = useCallback(async () => {
+    try {
+      const cams = await listCameras(token)
+      setCameras(cams)
+    } catch (err: unknown) {
+      console.warn('Không tải được danh sách camera SOC:', err)
+    }
+  }, [token])
+
+  // Tải danh sách ngày lễ
+  const loadHolidays = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const data = await listPublicHolidays(token)
+      setHolidays(data)
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Lỗi nạp danh sách ngày lễ.')
+    } finally {
+      setLoading(false)
+    }
+  }, [token])
+
+  useEffect(() => {
+    soundMutedRef.current = soundMuted
+  }, [soundMuted])
+
   useEffect(() => {
     void loadNightGuard()
     void loadEmployeeList()
-  }, [loadNightGuard, loadEmployeeList])
+    void loadCameraList()
+    void loadHolidays()
+  }, [loadNightGuard, loadEmployeeList, loadCameraList, loadHolidays])
 
   useEffect(() => {
     if (showOtModal) {
@@ -184,22 +319,67 @@ export function SecuritySocPage({ session }: { session: Session }) {
   useEffect(() => {
     if (activeTab === 'incidents') {
       void loadIncidents()
-    } else {
+    } else if (activeTab === 'ot') {
       void loadOtRegistrations()
+    } else {
+      void loadHolidays()
     }
-  }, [activeTab, loadIncidents, loadOtRegistrations])
+  }, [activeTab, loadIncidents, loadOtRegistrations, loadHolidays])
 
-  // Lắng nghe sự kiện SignalR thời gian thực (Cảnh báo trực quan, không dùng âm thanh)
+  // Khóa cuộn trang & đóng modal bằng phím ESC
+  useEffect(() => {
+    const hasModal = Boolean(resolvingIncident || lightboxData || showOtModal)
+    if (!hasModal) return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (lightboxData) {
+        setLightboxData(null)
+      } else if (resolvingIncident && !submittingResolve) {
+        setResolvingIncident(null)
+      } else if (showOtModal && !submittingOt) {
+        setShowOtModal(false)
+      }
+    }
+    document.addEventListener('keydown', handleEsc)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      document.removeEventListener('keydown', handleEsc)
+    }
+  }, [resolvingIncident, lightboxData, showOtModal, submittingResolve, submittingOt])
+
+  // Lắng nghe sự kiện SignalR thời gian thực + Phát còi Web Audio + Spotlight Camera
   useEffect(() => {
     const unsub = signalrService.onSecurityAlert(event => {
+      if (event.alertLevel === 'LEVEL_1_OT') {
+        void loadIncidents()
+        return
+      }
+
+      if (!soundMutedRef.current) {
+        playSecurityAlarm(event.alertLevel)
+      }
+
+      const msg = event.actionSummary || `Phát hiện sự cố an ninh: ${event.incidentType || event.alertLevel}`
       setRealtimeToast({
         id: event.eventId || String(Date.now()),
-        message: event.actionSummary || `Phát hiện sự cố an ninh: ${event.incidentType || event.alertLevel}`,
+        message: msg,
         timestamp: new Date(),
         incidentType: event.incidentType,
         seatCode: event.seatCode,
       })
-      // Tự động tải lại danh sách sự cố để cập nhật ngay lập tức
+      setSpotlightAlert({
+        id: event.eventId || String(Date.now()),
+        incidentId: event.incidentId,
+        cameraId: event.cameraId,
+        seatCode: event.seatCode,
+        alertLevel: event.alertLevel,
+        incidentType: event.incidentType,
+        message: msg,
+        timestamp: new Date(),
+      })
       void loadIncidents()
     })
 
@@ -208,15 +388,50 @@ export function SecuritySocPage({ session }: { session: Session }) {
     }
   }, [loadIncidents])
 
+  const handleCreateHoliday = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!holidayName.trim()) return
+    setSubmittingHoliday(true)
+    try {
+      await createPublicHoliday(token, {
+        holidayDate,
+        name: holidayName.trim(),
+        isRecurring: holidayRecurring,
+        note: holidayNote.trim() || undefined,
+      })
+      setHolidayName('')
+      setHolidayNote('')
+      setHolidayRecurring(false)
+      await Promise.all([loadHolidays(), loadNightGuard()])
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Lỗi khi thêm ngày lễ.')
+    } finally {
+      setSubmittingHoliday(false)
+    }
+  }
+
+  const handleDeleteHoliday = async (id: string) => {
+    if (!window.confirm('Bạn có chắc muốn xóa ngày lễ này khỏi lịch Night Guard?')) return
+    try {
+      await deletePublicHoliday(token, id)
+      await Promise.all([loadHolidays(), loadNightGuard()])
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Không thể xóa ngày lễ.')
+    }
+  }
+
   // Xử lý xác nhận/báo động nhầm ticket
   const handleOpenResolve = (incident: SecurityIncident, type: 'ACKNOWLEDGED' | 'FALSE_ALARM') => {
     setResolvingIncident(incident)
     setResolveType(type)
-    setResolutionNote(
-      type === 'ACKNOWLEDGED' 
-        ? 'Đã kiểm tra hiện trường: Nhân sự hợp lệ hoặc sự vụ đã được đội an ninh lập biên bản xác minh.' 
-        : 'Báo động nhầm: Hình ảnh nhận diện sai hoặc góc quét camera nhiễu ngoài giờ.'
-    )
+    setResolutionNote(type === 'ACKNOWLEDGED' ? DEFAULT_ACK_NOTE : DEFAULT_FALSE_ALARM_NOTE)
+  }
+
+  const handleSwitchResolveType = (nextType: 'ACKNOWLEDGED' | 'FALSE_ALARM') => {
+    setResolveType(nextType)
+    if (resolutionNote === DEFAULT_ACK_NOTE || resolutionNote === DEFAULT_FALSE_ALARM_NOTE || !resolutionNote.trim()) {
+      setResolutionNote(nextType === 'ACKNOWLEDGED' ? DEFAULT_ACK_NOTE : DEFAULT_FALSE_ALARM_NOTE)
+    }
   }
 
   const handleSubmitResolve = async (e: React.FormEvent) => {
@@ -294,13 +509,13 @@ export function SecuritySocPage({ session }: { session: Session }) {
 
   const getAlertBadge = (level: AlertLevel | string) => {
     switch (level) {
-      case 'LEVEL_3_SECURITY_BREACH':
+      case 'LEVEL_3_BREACH':
         return <span className="badge badge-level-3">🚨 Mức 3: Người lạ / Vi phạm nghiêm trọng</span>
       case 'SPOOFING_ATTEMPT':
         return <span className="badge badge-spoofing">🛡️ Giả mạo sinh trắc học</span>
-      case 'LEVEL_2_UNAUTHORIZED_PRESENCE':
+      case 'LEVEL_2_UNAUTH':
         return <span className="badge badge-level-2">⚠️ Mức 2: Ngoài giờ chưa có OT</span>
-      case 'LEVEL_1_APPROVED_OT':
+      case 'LEVEL_1_OT':
         return <span className="badge badge-level-1">✅ Mức 1: Có lịch OT hợp lệ</span>
       default:
         return <span className="badge badge-neutral">{level}</span>
@@ -341,10 +556,10 @@ export function SecuritySocPage({ session }: { session: Session }) {
 
   const getStripClass = (level: AlertLevel | string) => {
     switch (level) {
-      case 'LEVEL_3_SECURITY_BREACH': return 'strip-level-3'
+      case 'LEVEL_3_BREACH': return 'strip-level-3'
       case 'SPOOFING_ATTEMPT': return 'strip-spoofing'
-      case 'LEVEL_2_UNAUTHORIZED_PRESENCE': return 'strip-level-2'
-      case 'LEVEL_1_APPROVED_OT': return 'strip-level-1'
+      case 'LEVEL_2_UNAUTH': return 'strip-level-2'
+      case 'LEVEL_1_OT': return 'strip-level-1'
       default: return ''
     }
   }
@@ -358,14 +573,35 @@ export function SecuritySocPage({ session }: { session: Session }) {
           <h1>Kiểm soát Ngoài giờ &amp; Giám sát Sự cố</h1>
         </div>
 
-        <div className="soc-header-actions">
+        <div className="soc-header-actions" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={() => setSoundMuted(prev => !prev)}
+            title={soundMuted ? 'Bật còi báo động âm thanh SOC' : 'Tạm tắt còi báo động'}
+          >
+            {soundMuted ? <SpeakerSlash size={18} /> : <SpeakerHigh size={18} weight="bold" />}
+            <span>{soundMuted ? 'Đang tắt còi' : 'Âm thanh SOC bật'}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`button ${showVideoWall ? 'button-primary' : 'button-secondary'}`}
+            onClick={() => setShowVideoWall(prev => !prev)}
+            title="Mở / Thu gọn tường Camera giám sát trực tiếp"
+          >
+            <VideoCamera size={18} weight="bold" />
+            <span>Tường Camera ({cameras.length})</span>
+          </button>
+
           <button
             type="button"
             className="button button-secondary"
             onClick={() => {
               void loadNightGuard()
               if (activeTab === 'incidents') void loadIncidents()
-              else void loadOtRegistrations()
+              else if (activeTab === 'ot') void loadOtRegistrations()
+              else void loadHolidays()
             }}
             disabled={loading}
           >
@@ -375,7 +611,136 @@ export function SecuritySocPage({ session }: { session: Session }) {
         </div>
       </header>
 
-      {/* BANNER REAL-TIME TOAST KHI CÓ SỰ CỐ MỚI (Trực quan, không phát âm thanh) */}
+      {/* SPOTLIGHT CAMERA KHẨN CẤP KHI CÓ BÁO ĐỘNG ĐỘT NHẬP MỨC 2 / MỨC 3 */}
+      {spotlightAlert && (() => {
+        const cam = cameras.find(c => c.id === spotlightAlert.cameraId)
+        const camPreviewUrl = normalizeCameraPreviewUrl(cam?.streamSource) || cam?.calibrationFramePresignedUrl || null
+        const snapFallback = spotlightAlert.incidentId ? getIncidentSnapshotFallbackUrl(spotlightAlert.incidentId) : null
+        const isCritical = spotlightAlert.alertLevel === 'LEVEL_3_BREACH' || spotlightAlert.alertLevel === 'SPOOFING_ATTEMPT'
+        const matchingIncident = spotlightAlert.incidentId ? incidents.find(i => i.id === spotlightAlert.incidentId) : undefined
+
+        return (
+          <section className={`soc-emergency-spotlight ${isCritical ? '' : 'level-warn'}`} role="alert">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <ShieldWarning size={22} weight="bold" />
+                <strong>
+                  {isCritical ? 'BÁO ĐỘNG KHẨN CẤP MỨC 3 / ĐỘT NHẬP' : 'CẢNH BÁO AN NINH NGOÀI GIỜ MỨC 2'} ·{' '}
+                  {spotlightAlert.timestamp.toLocaleTimeString('vi-VN')}
+                </strong>
+              </div>
+              <button
+                type="button"
+                className="button button-small"
+                style={{ background: 'rgba(255,255,255,0.16)', color: '#fff', border: '1px solid rgba(255,255,255,0.3)' }}
+                onClick={() => setSpotlightAlert(null)}
+              >
+                <X size={14} weight="bold" /> Tắt &amp; Đóng Spotlight
+              </button>
+            </div>
+
+            <div className="soc-spotlight-grid">
+              <div className="soc-spotlight-media">
+                {camPreviewUrl || snapFallback ? (
+                  <img
+                    src={camPreviewUrl || snapFallback || ''}
+                    alt={cam?.cameraName || 'Camera an ninh'}
+                    onError={e => {
+                      if (snapFallback && e.currentTarget.src !== snapFallback) {
+                        e.currentTarget.src = snapFallback
+                      }
+                    }}
+                  />
+                ) : (
+                  <div className="no-snap" style={{ height: '100%', justifyContent: 'center' }}>
+                    <VideoCamera size={24} />
+                    <span>Không có luồng ảnh trực tiếp</span>
+                  </div>
+                )}
+                <span className="soc-spotlight-live-pill">
+                  {cam ? `${cam.cameraCode} • LIVE` : 'CAM SPOTLIGHT'}
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ fontSize: '0.95rem', fontWeight: 600 }}>{spotlightAlert.message}</div>
+                <div style={{ fontSize: '0.82rem', opacity: 0.9 }}>
+                  Camera: <strong>{cam ? `${cam.cameraName} (${cam.cameraCode})` : spotlightAlert.cameraId?.slice(0, 8) || 'N/A'}</strong>
+                  {spotlightAlert.seatCode && <> • Bàn: <strong>{spotlightAlert.seatCode}</strong></>}
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
+                  {matchingIncident && matchingIncident.ticketStatus === 'OPEN' && (
+                    <button
+                      type="button"
+                      className="button button-small button-ack"
+                      onClick={() => handleOpenResolve(matchingIncident, 'ACKNOWLEDGED')}
+                    >
+                      <CheckCircle size={15} weight="bold" /> Xác nhận xử lý ngay
+                    </button>
+                  )}
+                  {spotlightAlert.seatCode && (
+                    <a
+                      href={`#/occupancy/seat-map?seat=${encodeURIComponent(spotlightAlert.seatCode)}`}
+                      className="button button-small button-secondary"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      Định vị trên Sơ đồ bàn
+                    </a>
+                  )}
+                </div>
+              </div>
+            </div>
+          </section>
+        )
+      })()}
+
+      {/* TƯỜNG CAMERA AN NINH TRỰC TIẾP (VIDEO WALL) */}
+      {showVideoWall && (
+        <section className="panel" aria-label="Tường camera an ninh">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+            <div>
+              <strong>Tường Camera An Ninh (Live SOC Wall)</strong>
+              <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.8125rem' }}>
+                Hiển thị luồng giám sát thời gian thực từ các Camera cổng Kiosk &amp; phòng làm việc.
+              </p>
+            </div>
+            <button type="button" className="button button-small button-secondary" onClick={() => setShowVideoWall(false)}>
+              Thu gọn
+            </button>
+          </div>
+          {cameras.length === 0 ? (
+            <p className="muted">Chưa có camera nào được cấu hình.</p>
+          ) : (
+            <div className="soc-video-wall">
+              {cameras.map(cam => {
+                const previewUrl = normalizeCameraPreviewUrl(cam.streamSource) || cam.calibrationFramePresignedUrl || null
+                return (
+                  <div className="soc-wall-card" key={cam.id}>
+                    <div className="soc-wall-screen">
+                      {previewUrl ? (
+                        <img src={previewUrl} alt={cam.cameraName} />
+                      ) : (
+                        <div className="no-snap">
+                          <VideoCamera size={26} />
+                          <span>{cam.streamSource || 'RTSP / Local'}</span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="soc-wall-footer">
+                      <span><strong>{cam.cameraCode}</strong> · {cam.cameraName}</span>
+                      <span className={`badge ${cam.isOnline ? 'badge-success' : 'badge-neutral'}`}>
+                        {cam.isOnline ? 'ONLINE' : 'OFFLINE'}
+                      </span>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* BANNER REAL-TIME TOAST KHI CÓ SỰ CỐ MỚI */}
       {realtimeToast && (
         <section className="soc-realtime-toast" role="alert">
           <div className="soc-realtime-toast-content">
@@ -433,6 +798,15 @@ export function SecuritySocPage({ session }: { session: Session }) {
         >
           <Clock size={18} weight="bold" />
           <span>Đăng ký &amp; Phê duyệt ca làm thêm (OT) ({otList.length})</span>
+        </button>
+
+        <button
+          type="button"
+          className={`soc-tab-btn ${activeTab === 'holidays' ? 'active' : ''}`}
+          onClick={() => handleTabChange('holidays')}
+        >
+          <CalendarBlank size={18} weight="bold" />
+          <span>Ngày lễ &amp; Night Guard ({holidays.length})</span>
         </button>
       </nav>
 
@@ -539,10 +913,10 @@ export function SecuritySocPage({ session }: { session: Session }) {
                 style={{ minHeight: '34px', padding: '0 10px', fontSize: '13px', borderRadius: '6px' }}
               >
                 <option value="ALL">Tất cả mức độ</option>
-                <option value="LEVEL_3_SECURITY_BREACH">🚨 Mức 3: Người lạ / Nghiêm trọng</option>
+                <option value="LEVEL_3_BREACH">🚨 Mức 3: Người lạ / Nghiêm trọng</option>
                 <option value="SPOOFING_ATTEMPT">🛡️ Giả mạo sinh trắc học</option>
-                <option value="LEVEL_2_UNAUTHORIZED_PRESENCE">⚠️ Mức 2: Ngoài giờ chưa OT</option>
-                <option value="LEVEL_1_APPROVED_OT">✅ Mức 1: Có OT hợp lệ</option>
+                <option value="LEVEL_2_UNAUTH">⚠️ Mức 2: Ngoài giờ chưa OT</option>
+                <option value="LEVEL_1_OT">✅ Mức 1: Có OT hợp lệ</option>
               </select>
             </div>
           </div>
@@ -558,6 +932,7 @@ export function SecuritySocPage({ session }: { session: Session }) {
             ) : (
               incidents.map(inc => {
                 const imgUrl = formatMediaUrl(inc.snapshotPresignedUrl, inc.id)
+                const videoUrl = inc.videoClipPresignedUrl ? formatMediaUrl(inc.videoClipPresignedUrl) : null
                 const isOpen = inc.ticketStatus === 'OPEN'
 
                 return (
@@ -565,34 +940,46 @@ export function SecuritySocPage({ session }: { session: Session }) {
                     <div className={`incident-level-strip ${getStripClass(inc.alertLevel)}`} />
 
                     <div className="incident-card-content">
-                      {/* Thumbnail Snapshot */}
-                      <div 
-                        className="incident-snapshot-wrap" 
-                        onClick={() => imgUrl && openLightbox(imgUrl, inc.id)}
-                        title={imgUrl ? 'Bấm để phóng to ảnh bằng chứng hiện trường' : 'Chưa có ảnh'}
-                      >
-                        {imgUrl ? (
-                          <>
-                            <img 
-                              src={imgUrl} 
-                              alt="Bằng chứng hiện trường" 
-                              className="incident-snapshot-img"
-                              onError={(e) => {
-                                const fallback = getIncidentSnapshotFallbackUrl(inc.id)
-                                if (e.currentTarget.src !== fallback) {
-                                  e.currentTarget.src = fallback
-                                }
-                              }}
-                            />
-                            <div className="snapshot-zoom-hint">
-                              <MagnifyingGlassPlus size={20} weight="bold" />
+                      {/* Thumbnail Snapshot + Nút Video 10s */}
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                        <div
+                          className="incident-snapshot-wrap"
+                          onClick={() => imgUrl && openLightbox(imgUrl, inc.id, videoUrl, 'image')}
+                          title={imgUrl ? 'Bấm để phóng to ảnh bằng chứng hiện trường' : 'Chưa có ảnh'}
+                        >
+                          {imgUrl ? (
+                            <>
+                              <img
+                                src={imgUrl}
+                                alt="Bằng chứng hiện trường"
+                                className="incident-snapshot-img"
+                                onError={(e) => {
+                                  const fallback = getIncidentSnapshotFallbackUrl(inc.id)
+                                  if (e.currentTarget.src !== fallback) {
+                                    e.currentTarget.src = fallback
+                                  }
+                                }}
+                              />
+                              <div className="snapshot-zoom-hint">
+                                <MagnifyingGlassPlus size={20} weight="bold" />
+                              </div>
+                            </>
+                          ) : (
+                            <div className="no-snapshot-placeholder">
+                              <Eye size={20} />
+                              <span>Chưa có ảnh</span>
                             </div>
-                          </>
-                        ) : (
-                          <div className="no-snapshot-placeholder">
-                            <Eye size={20} />
-                            <span>Chưa có ảnh</span>
-                          </div>
+                          )}
+                        </div>
+                        {videoUrl && (
+                          <button
+                            type="button"
+                            className="incident-video-btn"
+                            onClick={() => openLightbox(imgUrl || '', inc.id, videoUrl, 'video')}
+                            title="Phát video bằng chứng 10 giây"
+                          >
+                            <FilmStrip size={14} weight="bold" /> Xem Video 10s
+                          </button>
                         )}
                       </div>
 
@@ -642,8 +1029,11 @@ export function SecuritySocPage({ session }: { session: Session }) {
 
                         {inc.resolutionNote && (
                           <p className="incident-resolution-info">
-                            <strong>Biên bản xử lý hiện trường:</strong> {inc.resolutionNote} 
-                            {inc.resolvedAt && ` (${new Date(inc.resolvedAt).toLocaleTimeString('vi-VN')})`}
+                            <strong>Biên bản xử lý hiện trường:</strong> {inc.resolutionNote}
+                            {inc.resolvedByName && (
+                              <> · Người xử lý: <strong>{inc.resolvedByName}</strong></>
+                            )}
+                            {inc.resolvedAt && ` (${new Date(inc.resolvedAt).toLocaleString('vi-VN')})`}
                           </p>
                         )}
                       </div>
@@ -820,13 +1210,127 @@ export function SecuritySocPage({ session }: { session: Session }) {
           </div>
         </>
       )}
+
+      {/* ========================================================================= */}
+      {/* TAB 3: QUẢN LÝ NGÀY LỄ & LỊCH BẬT NIGHT GUARD CẢ NGÀY */}
+      {/* ========================================================================= */}
+      {activeTab === 'holidays' && (
+        <div style={{ display: 'grid', gap: 16 }}>
+          <section className="panel">
+            <h3 style={{ marginTop: 0 }}>Thêm ngày lễ / ngày nghỉ công ty</h3>
+            <p className="muted" style={{ fontSize: '0.84rem', marginTop: 0 }}>
+              Vào các ngày lễ hoặc ngày nghỉ cấu hình bên dưới, hệ thống tự động bật Night Guard Mode cả ngày và yêu cầu đơn OT được duyệt mới hợp lệ làm việc.
+            </p>
+            <form
+              onSubmit={handleCreateHoliday}
+              style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, alignItems: 'end' }}
+            >
+              <label className="field" style={{ margin: 0 }}>
+                <span>Ngày lễ *</span>
+                <input
+                  type="date"
+                  value={holidayDate}
+                  onChange={e => setHolidayDate(e.target.value)}
+                  required
+                />
+              </label>
+
+              <label className="field" style={{ margin: 0 }}>
+                <span>Tên ngày lễ / dịp nghỉ *</span>
+                <input
+                  type="text"
+                  value={holidayName}
+                  onChange={e => setHolidayName(e.target.value)}
+                  placeholder="VD: Giỗ Tổ Hùng Vương..."
+                  required
+                />
+              </label>
+
+              <label className="field" style={{ margin: 0 }}>
+                <span>Ghi chú</span>
+                <input
+                  type="text"
+                  value={holidayNote}
+                  onChange={e => setHolidayNote(e.target.value)}
+                  placeholder="Tùy chọn..."
+                />
+              </label>
+
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minHeight: 38, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={holidayRecurring}
+                  onChange={e => setHolidayRecurring(e.target.checked)}
+                />
+                <span style={{ fontSize: '0.85rem' }}>Lặp lại hàng năm</span>
+              </label>
+
+              <button type="submit" className="button button-primary" disabled={submittingHoliday}>
+                <Plus size={16} weight="bold" />
+                <span>{submittingHoliday ? 'Đang thêm...' : 'Thêm ngày lễ'}</span>
+              </button>
+            </form>
+          </section>
+
+          <section className="panel" style={{ padding: 0, overflow: 'hidden' }}>
+            {holidays.length === 0 ? (
+              <div className="empty-state">
+                <CalendarBlank size={44} className="muted" />
+                <h3>Chưa có ngày lễ nào</h3>
+              </div>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Ngày</th>
+                      <th>Tên ngày lễ</th>
+                      <th>Chu kỳ</th>
+                      <th>Ghi chú</th>
+                      <th style={{ textAlign: 'right' }}>Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {holidays.map(h => (
+                      <tr key={h.id}>
+                        <td><strong>{h.holidayDate.split('-').reverse().join('/')}</strong></td>
+                        <td>{h.name}</td>
+                        <td>
+                          <span className={`badge ${h.isRecurring ? 'badge-success' : 'badge-neutral'}`}>
+                            {h.isRecurring ? 'Lặp lại hàng năm' : 'Một lần'}
+                          </span>
+                        </td>
+                        <td className="muted">{h.note || '—'}</td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className="button button-small button-secondary"
+                            onClick={() => void handleDeleteHoliday(h.id)}
+                            title="Xóa ngày lễ"
+                          >
+                            <Trash size={14} /> Xóa
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
       </div>
 
       {/* ========================================================================= */}
-      {/* MODAL 1: XỬ LÝ TICKET SỰ CỐ */}
+      {/* MODAL 1: XỬ LÝ TICKET SỰ CỐ (Portal escape transform stacking context) */}
       {/* ========================================================================= */}
-      {resolvingIncident && (() => {
+      {resolvingIncident && createPortal((() => {
         const resolveImgUrl = formatMediaUrl(resolvingIncident.snapshotPresignedUrl, resolvingIncident.id)
+        const resolveVideoUrl = resolvingIncident.videoClipPresignedUrl
+          ? formatMediaUrl(resolvingIncident.videoClipPresignedUrl)
+          : null
+        const quickTags = resolveType === 'ACKNOWLEDGED' ? QUICK_ACK_TAGS : QUICK_FALSE_ALARM_TAGS
         const incidentTitle = resolvingIncident.actionSummary || (
           resolvingIncident.incidentType === 'SPOOFING_ATTEMPT' ? 'Giả mạo khuôn mặt tại Kiosk (Ảnh/ĐT)' :
           resolvingIncident.incidentType === 'STRANGER_GATE_CHECKIN' ? 'Người lạ không thuộc công ty chấm công tại Kiosk' :
@@ -860,6 +1364,24 @@ export function SecuritySocPage({ session }: { session: Session }) {
                 </div>
 
                 <div className="soc-modal-body">
+                  {/* Switcher chuyển đổi nhanh ACKNOWLEDGED / FALSE_ALARM */}
+                  <div className="soc-resolve-switcher" role="group" aria-label="Phân loại xử lý ticket">
+                    <button
+                      type="button"
+                      className={`soc-resolve-switch-btn is-ack ${resolveType === 'ACKNOWLEDGED' ? 'active' : ''}`}
+                      onClick={() => handleSwitchResolveType('ACKNOWLEDGED')}
+                    >
+                      <CheckCircle size={15} weight="bold" /> Xác nhận xử lý
+                    </button>
+                    <button
+                      type="button"
+                      className={`soc-resolve-switch-btn is-false ${resolveType === 'FALSE_ALARM' ? 'active' : ''}`}
+                      onClick={() => handleSwitchResolveType('FALSE_ALARM')}
+                    >
+                      <WarningCircle size={15} weight="bold" /> Báo động nhầm
+                    </button>
+                  </div>
+
                   {/* Thẻ tóm tắt thông tin sự cố */}
                   <div className="soc-resolve-context-card">
                     <div className="soc-resolve-context-header">
@@ -900,16 +1422,16 @@ export function SecuritySocPage({ session }: { session: Session }) {
                       </div>
 
                       {/* Ảnh Snapshot thu nhỏ */}
-                      <div 
+                      <div
                         className="soc-resolve-snapshot-thumb"
-                        onClick={() => resolveImgUrl && openLightbox(resolveImgUrl, resolvingIncident.id)}
-                        title={resolveImgUrl ? "Bấm xem ảnh phóng to" : "Chưa có ảnh bằng chứng"}
+                        onClick={() => resolveImgUrl && openLightbox(resolveImgUrl, resolvingIncident.id, resolveVideoUrl, 'image')}
+                        title={resolveImgUrl ? 'Bấm xem ảnh phóng to' : 'Chưa có ảnh bằng chứng'}
                       >
                         {resolveImgUrl ? (
                           <>
-                            <img 
-                              src={resolveImgUrl} 
-                              alt="Bằng chứng hiện trường" 
+                            <img
+                              src={resolveImgUrl}
+                              alt="Bằng chứng hiện trường"
                               onError={(e) => {
                                 const fallback = getIncidentSnapshotFallbackUrl(resolvingIncident.id)
                                 if (e.currentTarget.src !== fallback) {
@@ -928,6 +1450,23 @@ export function SecuritySocPage({ session }: { session: Session }) {
                           </div>
                         )}
                       </div>
+                    </div>
+                  </div>
+
+                  {/* Nhãn gợi ý chọn nhanh */}
+                  <div className="soc-quick-tags-section">
+                    <span className="quick-tags-label">Ghi chú nhanh (chọn để điền):</span>
+                    <div className="quick-tags-list">
+                      {quickTags.map(tag => (
+                        <button
+                          type="button"
+                          key={tag}
+                          className="quick-tag-chip"
+                          onClick={() => setResolutionNote(tag)}
+                        >
+                          + {tag}
+                        </button>
+                      ))}
                     </div>
                   </div>
 
@@ -964,43 +1503,72 @@ export function SecuritySocPage({ session }: { session: Session }) {
             </div>
           </div>
         )
-      })()}
+      })(), document.body)}
 
       {/* ========================================================================= */}
-      {/* MODAL 2: LIGHTBOX PHÓNG TO ẢNH SNAPSHOT */}
+      {/* MODAL 2: LIGHTBOX PHÓNG TO SNAPSHOT & VIDEO 10S */}
       {/* ========================================================================= */}
-      {lightboxUrl && (
+      {lightboxData && createPortal((
         <div className="soc-modal-backdrop" onClick={closeLightbox}>
           <div className="soc-modal-dialog snapshot-lightbox" onClick={e => e.stopPropagation()}>
             <div className="soc-modal-header">
-              <h3>Bằng chứng hiện trường (Snapshot camera AI)</h3>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <h3>Bằng chứng hiện trường</h3>
+                {lightboxData.videoUrl && (
+                  <div className="lightbox-mode-switch">
+                    <button
+                      type="button"
+                      className={`lightbox-mode-btn ${lightboxData.mode === 'image' ? 'active' : ''}`}
+                      onClick={() => setLightboxData(prev => prev ? { ...prev, mode: 'image' } : null)}
+                    >
+                      Ảnh Snapshot
+                    </button>
+                    <button
+                      type="button"
+                      className={`lightbox-mode-btn ${lightboxData.mode === 'video' ? 'active' : ''}`}
+                      onClick={() => setLightboxData(prev => prev ? { ...prev, mode: 'video' } : null)}
+                    >
+                      Video 10s
+                    </button>
+                  </div>
+                )}
+              </div>
               <button type="button" className="button-icon" onClick={closeLightbox}>
                 <X size={20} color="#ffffff" />
               </button>
             </div>
             <div className="soc-modal-body" style={{ padding: 12 }}>
-              <img 
-                src={lightboxUrl} 
-                alt="Bằng chứng phóng to" 
-                className="lightbox-image" 
-                onError={(e) => {
-                  if (lightboxIncidentId) {
-                    const fallback = getIncidentSnapshotFallbackUrl(lightboxIncidentId)
+              {lightboxData.mode === 'video' && lightboxData.videoUrl ? (
+                <video
+                  key={lightboxData.videoUrl}
+                  src={lightboxData.videoUrl}
+                  controls
+                  autoPlay
+                  playsInline
+                  className="lightbox-video"
+                />
+              ) : (
+                <img
+                  src={lightboxData.snapshotUrl}
+                  alt="Bằng chứng phóng to"
+                  className="lightbox-image"
+                  onError={(e) => {
+                    const fallback = getIncidentSnapshotFallbackUrl(lightboxData.incidentId)
                     if (e.currentTarget.src !== fallback) {
                       e.currentTarget.src = fallback
                     }
-                  }
-                }}
-              />
+                  }}
+                />
+              )}
             </div>
           </div>
         </div>
-      )}
+      ), document.body)}
 
       {/* ========================================================================= */}
       {/* MODAL 3: ĐĂNG KÝ CA LÀM THÊM GIỜ (OT) */}
       {/* ========================================================================= */}
-      {showOtModal && (
+      {showOtModal && createPortal((
         <div className="soc-modal-backdrop" onClick={() => !submittingOt && setShowOtModal(false)}>
           <div className="soc-modal-dialog" onClick={e => e.stopPropagation()}>
             <form onSubmit={handleCreateOt}>
@@ -1120,7 +1688,7 @@ export function SecuritySocPage({ session }: { session: Session }) {
             </form>
           </div>
         </div>
-      )}
+      ), document.body)}
     </div>
   )
 }

@@ -44,6 +44,8 @@ public interface IOccupancyService
     Task<IReadOnlyList<SeatResponse>> GetSeatsAsync(
         Guid? departmentId = null,
         Guid? cameraId = null,
+        Guid? employeeId = null,
+        string? search = null,
         CancellationToken ct = default);
 
     Task<Result<CameraZoneConfigResponse>> GetCameraZoneConfigAsync(

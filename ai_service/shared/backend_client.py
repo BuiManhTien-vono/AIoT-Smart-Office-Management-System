@@ -60,6 +60,8 @@ class BackendSyncClient:
         self._lock = threading.Lock()
         self._last_sync_timestamp = 0.0
         self._is_syncing = False
+        self._ng_cache_ts = 0.0
+        self._ng_cache_status: Optional[Dict[str, Any]] = None
         self.last_sync_response: Optional[Dict[str, Any]] = None
         self.last_sync_error: Optional[str] = None
 
@@ -382,6 +384,33 @@ class BackendSyncClient:
     # =========================================================================
     # 3. MODULE SECURITY: Báo cáo sự cố trực đêm & Giả mạo sinh trắc học
     # =========================================================================
+
+    def get_night_guard_status(
+        self,
+        check_time_utc: Optional[str] = None,
+        cache_ttl_sec: float = 30.0
+    ) -> Dict[str, Any]:
+        """Gọi GET /api/v1/security/night-guard/status (kèm cache TTL 30s cho luồng video)."""
+        now = time.time()
+        if check_time_utc is None:
+            with self._lock:
+                if (
+                    self._ng_cache_status is not None
+                    and (now - self._ng_cache_ts) < cache_ttl_sec
+                ):
+                    return self._ng_cache_status
+
+        path = "security/night-guard/status"
+        if check_time_utc:
+            from urllib.parse import quote
+            path = f"{path}?checkTimeUtc={quote(check_time_utc)}"
+
+        result = self._request_json("GET", path)
+        if check_time_utc is None:
+            with self._lock:
+                self._ng_cache_status = result
+                self._ng_cache_ts = time.time()
+        return result
 
     def report_security_incident(
         self,

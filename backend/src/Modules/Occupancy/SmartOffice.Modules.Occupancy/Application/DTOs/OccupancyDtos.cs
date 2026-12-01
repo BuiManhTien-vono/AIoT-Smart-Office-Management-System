@@ -74,7 +74,11 @@ public sealed record SeatResponse(
     IReadOnlyList<PolygonPointDto> PolygonPoints,
     string CurrentState,
     int ActiveSecondsToday,
-    DateTimeOffset StateUpdatedAt);
+    DateTimeOffset StateUpdatedAt,
+    bool HasLunchBreak = true,
+    string? LunchStart = null,
+    string? LunchEnd = null,
+    bool IsLunchMuted = false);
 
 public sealed record CameraZoneItemDto(
     Guid SeatId,

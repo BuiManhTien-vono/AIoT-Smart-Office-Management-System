@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../../components/common/Icon';
 import type { Session } from '../../types/auth.types';
-import type { Department, Employee } from '../../types/biometrics.types';
+import type { BiometricVectorResponse, Department, Employee } from '../../types/biometrics.types';
+import type { Seat } from '../../types/occupancy.types';
 import {
   listDepartments,
   listEmployees,
   createDepartment,
   reactivateEmployee,
+  listEmployeeSamples,
 } from '../../services/biometricsService';
+import { listSeats } from '../../services/occupancyService';
 import { FaceEnrollmentModal } from '../../components/biometrics/FaceEnrollmentModal';
 import { CreateEmployeeWithBiometricsModal } from '../../components/biometrics/CreateEmployeeWithBiometricsModal';
 import { EditEmployeeModal } from '../../components/biometrics/EditEmployeeModal';
@@ -22,6 +25,7 @@ interface EmployeeDirectoryPageProps {
 export function EmployeeDirectoryPage({ session }: EmployeeDirectoryPageProps) {
   const [departments, setDepartments] = useState<Department[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [seats, setSeats] = useState<Seat[]>([]);
   const [selectedDeptId, setSelectedDeptId] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
@@ -43,8 +47,13 @@ export function EmployeeDirectoryPage({ session }: EmployeeDirectoryPageProps) {
   const [enrollingEmployee, setEnrollingEmployee] = useState<Employee | null>(null);
   const [editingEmployee, setEditingEmployee] = useState<Employee | null>(null);
   const [deletingEmployee, setDeletingEmployee] = useState<Employee | null>(null);
+  const [samplesEmployee, setSamplesEmployee] = useState<Employee | null>(null);
+  const [employeeSamples, setEmployeeSamples] = useState<BiometricVectorResponse[]>([]);
+  const [loadingSamples, setLoadingSamples] = useState<boolean>(false);
+  const [samplesError, setSamplesError] = useState<string | null>(null);
 
   const addDeptDialogRef = useRef<HTMLDialogElement>(null);
+  const samplesDialogRef = useRef<HTMLDialogElement>(null);
 
   // Add Department Form state
   const [newDeptCode, setNewDeptCode] = useState<string>('');
@@ -62,20 +71,31 @@ export function EmployeeDirectoryPage({ session }: EmployeeDirectoryPageProps) {
     }
   }, [showAddDeptModal]);
 
+  useEffect(() => {
+    const el = samplesDialogRef.current;
+    if (samplesEmployee) {
+      if (!el?.open) el?.showModal();
+    } else {
+      if (el?.open) el?.close();
+    }
+  }, [samplesEmployee]);
+
   // Fetch initial data
   const fetchData = useCallback(
     async (signal?: AbortSignal) => {
       setLoading(true);
       setError(null);
       try {
-        const [deptsData, empsData] = await Promise.all([
+        const [deptsData, empsData, seatsData] = await Promise.all([
           listDepartments(session.accessToken, signal).catch(() => [] as Department[]),
           listEmployees(session.accessToken, selectedDeptId || undefined, signal).catch(
             () => [] as Employee[]
           ),
+          listSeats(session.accessToken, undefined, signal).catch(() => [] as Seat[]),
         ]);
         setDepartments(deptsData);
         setEmployees(empsData);
+        setSeats(seatsData);
       } catch (err: unknown) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         const msg = err instanceof Error ? err.message : 'Lỗi khi tải danh sách nhân viên';
@@ -128,6 +148,31 @@ export function EmployeeDirectoryPage({ session }: EmployeeDirectoryPageProps) {
       alert(err instanceof Error ? err.message : 'Không thể tạo phòng ban');
     } finally {
       setIsSubmittingDept(false);
+    }
+  };
+
+  const seatByEmployeeId = useMemo(() => {
+    const map = new Map<string, Seat>();
+    for (const seat of seats) {
+      if (seat.assignedEmployeeId && !map.has(seat.assignedEmployeeId)) {
+        map.set(seat.assignedEmployeeId, seat);
+      }
+    }
+    return map;
+  }, [seats]);
+
+  const handleOpenSamplesModal = async (emp: Employee) => {
+    setSamplesEmployee(emp);
+    setEmployeeSamples([]);
+    setSamplesError(null);
+    setLoadingSamples(true);
+    try {
+      const items = await listEmployeeSamples(session.accessToken, emp.id);
+      setEmployeeSamples(items);
+    } catch (err: unknown) {
+      setSamplesError(err instanceof Error ? err.message : 'Không thể tải danh sách ảnh mẫu R2.');
+    } finally {
+      setLoadingSamples(false);
     }
   };
 
@@ -259,6 +304,7 @@ export function EmployeeDirectoryPage({ session }: EmployeeDirectoryPageProps) {
                         <th>Mã NV</th>
                         <th>Họ và tên</th>
                         <th>Phòng ban</th>
+                        <th>Vị trí bàn</th>
                         <th>Liên hệ</th>
                         <th>Dữ liệu Sinh trắc khuôn mặt</th>
                         <th>Trạng thái</th>
@@ -272,6 +318,7 @@ export function EmployeeDirectoryPage({ session }: EmployeeDirectoryPageProps) {
                           ? `${deptObj.departmentName} (${deptObj.departmentCode})`
                           : emp.departmentCode || '---';
                         const vectorCount = emp.registeredVectorCount || 0;
+                        const assignedSeat = seatByEmployeeId.get(emp.id);
 
                         return (
                           <tr key={emp.id}>
@@ -296,6 +343,25 @@ export function EmployeeDirectoryPage({ session }: EmployeeDirectoryPageProps) {
                             </td>
                             <td>{deptDisplay}</td>
                             <td>
+                              {assignedSeat ? (
+                                <a
+                                  href={`#/occupancy/seat-map?seat=${encodeURIComponent(assignedSeat.seatCode)}`}
+                                  className="badge"
+                                  style={{
+                                    textDecoration: 'none',
+                                    background: 'rgba(37, 99, 235, 0.1)',
+                                    color: 'var(--color-primary)',
+                                    fontWeight: 600,
+                                  }}
+                                  title={`Mở camera và định vị bàn ${assignedSeat.seatCode} (${assignedSeat.seatName})`}
+                                >
+                                  📍 {assignedSeat.seatCode}
+                                </a>
+                              ) : (
+                                <span className="muted" style={{ fontSize: '0.8125rem' }}>Chưa gán</span>
+                              )}
+                            </td>
+                            <td>
                               <div style={{ fontSize: '0.875rem' }}>{emp.email || '---'}</div>
                               {emp.phoneNumber && (
                                 <div className="muted" style={{ fontSize: '0.75rem' }}>{emp.phoneNumber}</div>
@@ -303,9 +369,20 @@ export function EmployeeDirectoryPage({ session }: EmployeeDirectoryPageProps) {
                             </td>
                             <td>
                               {vectorCount > 0 ? (
-                                <span className="badge badge-success">
-                                  <Icon name="check" size={14} /> {vectorCount} góc đã lưu trong DB
-                                </span>
+                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                  <span className="badge badge-success">
+                                    <Icon name="check" size={14} /> {vectorCount} góc đã lưu
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="button button-secondary"
+                                    style={{ minHeight: '26px', padding: '2px 8px', fontSize: '0.75rem' }}
+                                    onClick={() => void handleOpenSamplesModal(emp)}
+                                    title="Xem các ảnh mẫu đã lưu trên Cloudflare R2"
+                                  >
+                                    Xem ảnh R2
+                                  </button>
+                                </div>
                               ) : (
                                 <span className="badge badge-warning">Chưa nạp khuôn mặt</span>
                               )}
@@ -516,6 +593,113 @@ export function EmployeeDirectoryPage({ session }: EmployeeDirectoryPageProps) {
             </button>
           </div>
         </form>
+      </dialog>
+
+      {/* Modal Thư viện ảnh mẫu khuôn mặt Cloudflare R2 */}
+      <dialog
+        ref={samplesDialogRef}
+        className="app-dialog app-dialog-lg"
+        onClose={() => setSamplesEmployee(null)}
+      >
+        <div className="app-dialog-heading">
+          <div>
+            <p className="eyebrow">LƯU TRỮ CLOUDFLARE R2</p>
+            <h2>
+              Ảnh mẫu khuôn mặt: {samplesEmployee?.fullName} ({samplesEmployee?.employeeCode})
+            </h2>
+            <p className="muted">
+              Danh sách các ảnh mẫu sinh trắc học đã lưu trên Cloudflare R2 kèm góc mặt và điểm chất lượng.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="button button-secondary app-dialog-close"
+            onClick={() => setSamplesEmployee(null)}
+          >
+            <Icon name="close" size={18} />
+          </button>
+        </div>
+
+        <div style={{ display: 'grid', gap: '14px' }}>
+          {loadingSamples ? (
+            <div className="empty-state" style={{ padding: '24px' }}>
+              <p className="muted">Đang tải ảnh mẫu từ Cloudflare R2...</p>
+            </div>
+          ) : samplesError ? (
+            <div className="alert alert-error">
+              <Icon name="warning" size={18} />
+              <span>{samplesError}</span>
+            </div>
+          ) : employeeSamples.length === 0 ? (
+            <div className="empty-state" style={{ padding: '24px' }}>
+              <p className="muted">Nhân viên chưa có ảnh mẫu khuôn mặt nào trong hệ thống.</p>
+            </div>
+          ) : (
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))',
+                gap: '12px',
+              }}
+            >
+              {employeeSamples.map((sample) => (
+                <div
+                  key={sample.id}
+                  style={{
+                    border: '1px solid var(--color-border)',
+                    borderRadius: '10px',
+                    overflow: 'hidden',
+                    background: 'var(--color-surface)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                  }}
+                >
+                  <div
+                    style={{
+                      height: 160,
+                      background: '#0f172a',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    {sample.sampleImagePresignedUrl ? (
+                      <img
+                        src={sample.sampleImagePresignedUrl}
+                        alt={sample.poseLabel}
+                        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                      />
+                    ) : (
+                      <span className="muted" style={{ fontSize: '0.75rem' }}>
+                        Không có URL ảnh R2
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ padding: '10px', fontSize: '0.8rem', display: 'grid', gap: '4px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong>Góc: {sample.poseLabel}</strong>
+                      <span className="badge badge-success">{sample.vectorDimension}D</span>
+                    </div>
+                    <div className="muted">Chất lượng: {Math.round(sample.qualityScore)}</div>
+                    <div className="muted" style={{ fontSize: '0.72rem' }}>
+                      {new Date(sample.createdAt).toLocaleString('vi-VN')}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="app-dialog-actions" style={{ marginTop: '14px' }}>
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={() => setSamplesEmployee(null)}
+          >
+            Đóng
+          </button>
+        </div>
       </dialog>
     </div>
   );

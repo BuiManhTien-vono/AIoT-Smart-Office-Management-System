@@ -401,27 +401,25 @@ export function CreateEmployeeWithBiometricsModal({
 
       // 2. Đẩy ảnh mẫu & ảnh đại diện lên Cloudflare R2 rồi lưu Vector khuôn mặt chính diện 512-D vào DB
       if (extractedVector) {
-        let sampleKey = `biometrics/${targetEmp.employeeCode.toLowerCase()}/samples/frontal_${Date.now()}.jpg`;
-        if (capturedBlob) {
-          try {
-            const sampleUpload = await uploadBiometricSampleImage(
-              token,
-              targetEmp.id,
-              capturedBlob,
-              'FRONTAL'
-            );
-            if (sampleUpload?.objectKey) {
-              sampleKey = sampleUpload.objectKey;
-            }
-            await uploadEmployeeAvatar(token, targetEmp.id, capturedBlob);
-          } catch (uploadErr) {
-            console.warn('Không thể tải ảnh mẫu lên kho lưu trữ R2:', uploadErr);
-          }
+        if (!capturedBlob) {
+          throw new Error('Không tìm thấy ảnh khuôn mặt đã chụp để tải lên Cloudflare R2.');
         }
+
+        const sampleUpload = await uploadBiometricSampleImage(
+          token,
+          targetEmp.id,
+          capturedBlob,
+          'FRONTAL'
+        );
+        if (!sampleUpload?.objectKey) {
+          throw new Error('Máy chủ không trả về mã tệp ảnh mẫu từ Cloudflare R2.');
+        }
+
+        await uploadEmployeeAvatar(token, targetEmp.id, capturedBlob);
 
         await registerBiometricVector(token, targetEmp.id, {
           embeddingVector: extractedVector,
-          sampleImageKey: sampleKey,
+          sampleImageKey: sampleUpload.objectKey,
           poseLabel: 'FRONTAL',
           qualityScore: blurScore ? Math.max(blurScore, 20.0) : 120.0,
         });

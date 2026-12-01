@@ -43,11 +43,33 @@ class CircularRingBuffer:
             return False
 
         h, w = frames[0].shape[:2]
-        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-        writer = cv2.VideoWriter(output_path, fourcc, fps, (w, h))
+        for codec in ("avc1", "mp4v"):
+            fourcc = cv2.VideoWriter_fourcc(*codec)
+            writer = cv2.VideoWriter(output_path, fourcc, fps, (w, h))
+            if writer.isOpened():
+                for f in frames:
+                    writer.write(f)
+                writer.release()
+                return True
+            writer.release()
+        return False
 
-        for f in frames:
-            writer.write(f)
+    def export_clip_bytes(self, fps: float = 15.0) -> Optional[bytes]:
+        """Xuất toàn bộ các khung hình trong buffer ra bytes MP4 tạm thời trong bộ nhớ."""
+        import os
+        import tempfile
 
-        writer.release()
-        return True
+        tmp_fd, tmp_path = tempfile.mkstemp(suffix=".mp4")
+        os.close(tmp_fd)
+        try:
+            if not self.export_clip(tmp_path, fps=fps) or not os.path.exists(tmp_path):
+                return None
+            with open(tmp_path, "rb") as fh:
+                data = fh.read()
+            return data if len(data) > 0 else None
+        finally:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass

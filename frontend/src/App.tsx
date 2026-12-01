@@ -34,7 +34,8 @@ function subscribePath(listener: () => void) {
 }
 
 const readPath = () => {
-  const hash = window.location.hash.slice(1) || '/dashboard'
+  const rawHash = window.location.hash.slice(1) || '/dashboard'
+  const hash = rawHash.split('?')[0] || '/dashboard'
   if (hash === '/reports/monthly') return '/reports/hub'
   return hash
 }

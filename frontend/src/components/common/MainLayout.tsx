@@ -64,6 +64,7 @@ interface DeskNotificationItem {
   message: string
   time: string
   isRead: boolean
+  href?: string
 }
 
 function Notifications() {
@@ -103,19 +104,34 @@ function Notifications() {
     })
 
     const unsubSecurity = signalrService.onSecurityAlert((event: SecurityAlertEvent) => {
-      // Chỉ nhận thông báo liên quan đến bàn làm việc
-      if (event.seatCode) {
-        setItems(prev => [
-          {
-            id: `sec-${Date.now()}-${Math.random()}`,
-            title: `Bàn [${event.seatCode}] - ${event.incidentType === 'UNREGISTERED_AFTER_HOURS_PRESENCE' ? 'Hiện diện ngoài giờ' : 'Sự cố bàn làm việc'}`,
-            message: event.actionSummary || 'Phát hiện sự cố an ninh tại bàn làm việc.',
-            time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-            isRead: false,
-          },
-          ...prev.slice(0, 19),
-        ])
+      if (event.alertLevel === 'LEVEL_1_OT') {
+        return
       }
+      const locationPrefix = event.seatCode ? `Bàn [${event.seatCode}]` : 'Cổng / Camera an ninh'
+      const titleLabel =
+        event.incidentType === 'SPOOFING_ATTEMPT'
+          ? 'Phát hiện giả mạo khuôn mặt'
+          : event.incidentType === 'STRANGER_GATE_CHECKIN'
+            ? 'Người lạ quét mặt tại Kiosk'
+            : event.incidentType === 'STRANGER_AT_UNCHECKED_DESK'
+              ? 'Người lạ ngồi bàn chưa check-in'
+              : event.incidentType === 'UNREGISTERED_AFTER_HOURS_PRESENCE'
+                ? 'Hiện diện ngoài giờ không phép'
+                : event.incidentType === 'PROLONGED_ABSENCE'
+                  ? 'Rời chỗ quá thời gian'
+                  : 'Cảnh báo đột nhập an ninh'
+
+      setItems(prev => [
+        {
+          id: `sec-${Date.now()}-${Math.random()}`,
+          title: `${locationPrefix} - ${titleLabel}`,
+          message: event.actionSummary || 'Phát hiện sự cố an ninh cần kiểm tra.',
+          time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+          isRead: false,
+          href: '#/security/soc',
+        },
+        ...prev.slice(0, 19),
+      ])
     })
 
     return () => {
@@ -187,7 +203,17 @@ function Notifications() {
           ) : (
             <div className="notifications-list">
               {items.map(item => (
-                <div key={item.id} className={`notification-item ${item.isRead ? '' : 'unread'}`}>
+                <div
+                  key={item.id}
+                  className={`notification-item ${item.isRead ? '' : 'unread'}`}
+                  style={item.href ? { cursor: 'pointer' } : undefined}
+                  onClick={() => {
+                    if (item.href) {
+                      window.location.hash = item.href
+                      setOpen(false)
+                    }
+                  }}
+                >
                   <div className="notification-item-header">
                     <span>{item.title}</span>
                     <span className="notification-item-time">{item.time}</span>

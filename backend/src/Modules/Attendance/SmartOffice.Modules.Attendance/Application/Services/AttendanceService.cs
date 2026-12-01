@@ -23,7 +23,8 @@ public sealed class AttendanceService(
     IEmployeeLookupContract employeeLookup,
     IOvertimeLookupContract overtimeLookup,
     IObjectStorageService objectStorage,
-    IInMemoryEventBus eventBus) : IAttendanceService, IWorkScheduleLookupContract, ILeaveLookupContract
+    IInMemoryEventBus eventBus,
+    IHolidayLookupContract? holidayLookup = null) : IAttendanceService, IWorkScheduleLookupContract, ILeaveLookupContract
 {
     public const int DebounceWindowSeconds = 300; // 5 phút
     public const float MinMatchConfidence = 0.70f;
@@ -1876,20 +1877,22 @@ public sealed class AttendanceService(
         // Quy đổi về giờ làm việc địa phương (Vietnam / System local time)
         var localTime = presenceTimeUtc.ToOffset(TimeSpan.FromHours(7));
         var currentTime = TimeOnly.FromDateTime(localTime.DateTime);
+        var workDate = DateOnly.FromDateTime(localTime.DateTime);
         var dayOfWeek = localTime.DayOfWeek;
         var isWeekend = dayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday;
+        var isHoliday = holidayLookup is not null && await holidayLookup.IsHolidayAsync(workDate, ct);
 
         // 1. Kiểm tra ca làm thêm ngoài giờ (OT) đã được phê duyệt (APPROVED)
         var otCheck = await overtimeLookup.CheckApprovedOvertimeAsync(employeeId, presenceTimeUtc, ct);
 
-        // 2. Kiểm tra ca làm việc hành chính chuẩn (không tính cuối tuần nếu là ca hành chính mặc định)
+        // 2. Kiểm tra ca làm việc hành chính chuẩn (không tính cuối tuần hoặc ngày lễ)
         bool isWithinShift = false;
         bool isWithinGrace = false;
         string shiftName = shift?.ShiftName ?? "Ca hành chính mặc định";
         TimeOnly? shiftStart = shift?.StartTime;
         TimeOnly? shiftEnd = shift?.EndTime;
 
-        if (shift is not null && !isWeekend)
+        if (shift is not null && !isWeekend && !isHoliday)
         {
             var graceEnd = shift.EndTime.AddMinutes(gracePeriodMinutes);
             if (shift.EndTime < shift.StartTime)
@@ -1920,6 +1923,10 @@ public sealed class AttendanceService(
         {
             summary = $"Nhân viên đang trong thời gian ân hạn {gracePeriodMinutes} phút sau ca làm việc ({shiftEnd:HH:mm}).";
         }
+        else if (isHoliday)
+        {
+            summary = $"Ngày lễ ({workDate:dd/MM/yyyy}): Nhân viên hiện diện nhưng chưa được phê duyệt làm thêm giờ (OT).";
+        }
         else if (isWeekend)
         {
             summary = $"Ngày cuối tuần ({dayOfWeek}): Nhân viên hiện diện nhưng chưa được phê duyệt làm thêm giờ (OT).";
@@ -1941,5 +1948,31 @@ public sealed class AttendanceService(
             OtStart: otCheck.StartTime,
             OtEnd: otCheck.EndTime,
             SummaryMessage: summary);
+    }
+
+    public async Task<(bool HasShift, TimeOnly? LunchStart, TimeOnly? LunchEnd)> GetEmployeeLunchWindowAsync(
+        Guid? employeeId,
+        CancellationToken ct = default)
+    {
+        Shift? shift = null;
+        if (employeeId.HasValue)
+        {
+            var employee = await employeeLookup.GetByIdAsync(employeeId.Value, ct);
+            if (employee?.DefaultShiftId is Guid shiftId)
+            {
+                shift = await dbContext.Shifts.AsNoTracking().FirstOrDefaultAsync(s => s.Id == shiftId, ct);
+            }
+        }
+
+        shift ??= await dbContext.Shifts.AsNoTracking()
+            .OrderByDescending(s => s.IsDefault)
+            .FirstOrDefaultAsync(ct);
+
+        if (shift is null)
+        {
+            return (false, null, null);
+        }
+
+        return (true, shift.LunchStart, shift.LunchEnd);
     }
 }

@@ -5,8 +5,14 @@ Kết hợp RT-DETR-L Head Detection, Ray-Casting đa giác bàn và máy trạn
 
 import cv2
 import time
+from datetime import datetime, time as dt_time, timedelta, timezone
 import numpy as np
 from typing import List, Dict, Tuple, Optional
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:
+    ZoneInfo = None  # type: ignore
 
 from shared.config import SeatBox, settings
 from .geometry import is_point_in_box, is_point_in_polygon
@@ -20,10 +26,18 @@ class OccupancyPipeline:
         custom_polygons: Optional[List[np.ndarray]] = None,
         away_alert_sec: float = 15.0,
         anti_flicker_frames: int = 5,
-        prolonged_away_sec: Optional[float] = None
+        prolonged_away_sec: Optional[float] = None,
+        lunch_start: Optional[str] = "12:00",
+        lunch_end: Optional[str] = "13:30",
+        has_lunch_break: bool = True,
+        tz_offset_hours: float = 7.0,
     ):
         self.away_alert_sec = prolonged_away_sec if prolonged_away_sec is not None else away_alert_sec
         self.anti_flicker_frames = anti_flicker_frames
+        self.lunch_start = lunch_start
+        self.lunch_end = lunch_end
+        self.has_lunch_break = has_lunch_break
+        self.tz_offset_hours = tz_offset_hours
         self.seats_state: Dict[str, SeatState] = {}
 
         if custom_polygons:
@@ -57,6 +71,35 @@ class OccupancyPipeline:
             )
         self.seats_state = new_states
 
+    @staticmethod
+    def _parse_hhmm(value: Optional[str], fallback: dt_time) -> dt_time:
+        if not value:
+            return fallback
+        try:
+            parts = value.strip().split(":")
+            return dt_time(int(parts[0]), int(parts[1]))
+        except (ValueError, IndexError):
+            return fallback
+
+    def is_lunch_window(self, timestamp_sec: float) -> bool:
+        """Kiểm tra giờ địa phương (UTC+7 / Asia/Ho_Chi_Minh) có đang trong khung giờ nghỉ trưa hay không."""
+        if not self.has_lunch_break:
+            return False
+        start_t = self._parse_hhmm(self.lunch_start, dt_time(12, 0))
+        end_t = self._parse_hhmm(self.lunch_end, dt_time(13, 30))
+
+        tz = timezone(timedelta(hours=self.tz_offset_hours))
+        if ZoneInfo is not None:
+            try:
+                tz = ZoneInfo("Asia/Ho_Chi_Minh")
+            except Exception:
+                pass
+
+        local_time = datetime.fromtimestamp(timestamp_sec, tz=timezone.utc).astimezone(tz).time()
+        if start_t <= end_t:
+            return start_t <= local_time <= end_t
+        return local_time >= start_t or local_time <= end_t
+
     def process_frame(
         self,
         detections: List[HeadDetection],
@@ -88,6 +131,7 @@ class OccupancyPipeline:
 
             # 2. Cập nhật máy trạng thái FSM
             prev_status = state.status
+            lunch_muted_now = self.is_lunch_window(now)
             if matched_head is not None:
                 state.consecutive_present_frames += 1
                 state.consecutive_absent_frames = 0
@@ -96,11 +140,22 @@ class OccupancyPipeline:
                 state.status = SeatStatus.PRESENT
                 state.occupant_head = matched_head
                 state.is_alert = False
+                state.is_lunch_muted = lunch_muted_now
             else:
                 state.consecutive_absent_frames += 1
                 state.occupant_head = None
+                state.is_lunch_muted = lunch_muted_now
 
-                if state.status == SeatStatus.PRESENT or state.away_start_time is not None:
+                if lunch_muted_now and (state.status in (SeatStatus.PRESENT, SeatStatus.TEMP_AWAY, SeatStatus.PROLONGED_AWAY) or state.away_start_time is not None):
+                    # Đóng băng đồng hồ đếm vắng mặt và tắt cảnh báo trong giờ nghỉ trưa (Lunchtime Mute)
+                    if state.away_start_time is None:
+                        state.away_start_time = now
+                        state.away_duration_sec = 0.0
+                    else:
+                        state.away_start_time = now - state.away_duration_sec
+                    state.status = SeatStatus.TEMP_AWAY
+                    state.is_alert = False
+                elif state.status == SeatStatus.PRESENT or state.away_start_time is not None:
                     if state.away_start_time is None:
                         state.away_start_time = now
 
@@ -131,6 +186,7 @@ class OccupancyPipeline:
                 "consecutive_present_frames": state.consecutive_present_frames,
                 "away_duration_sec": round(state.away_duration_sec, 1),
                 "is_alert": state.is_alert,
+                "is_lunch_muted": state.is_lunch_muted,
                 "occupant_head": state.occupant_head
             })
 

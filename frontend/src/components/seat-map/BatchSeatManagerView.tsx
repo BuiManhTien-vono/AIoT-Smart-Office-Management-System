@@ -52,6 +52,7 @@ export function BatchSeatManagerView({
       return (
         seat.seatCode.toLowerCase().includes(q) ||
         seat.seatName.toLowerCase().includes(q) ||
+        (seat.assignedEmployeeCode && seat.assignedEmployeeCode.toLowerCase().includes(q)) ||
         (seat.assignedEmployeeName && seat.assignedEmployeeName.toLowerCase().includes(q))
       )
     })

@@ -38,7 +38,8 @@ public sealed record SecurityIncidentResponse(
     Guid? ResolvedByUserId,
     DateTimeOffset DetectedAt,
     DateTimeOffset? ResolvedAt,
-    string ActionSummary);
+    string ActionSummary,
+    string? ResolvedByName = null);
 
 public sealed record SecurityEvidenceUploadResponse(
     Guid IncidentId,
@@ -51,3 +52,17 @@ public sealed record NightGuardStatusResponse(
     DateTimeOffset CheckedAtUtc,
     bool IsNightGuardActive,
     string Reason);
+
+public sealed record PublicHolidayResponse(
+    Guid Id,
+    DateOnly HolidayDate,
+    string Name,
+    bool IsRecurring,
+    string? Note,
+    DateTimeOffset CreatedAt);
+
+public sealed record CreatePublicHolidayRequest(
+    DateOnly HolidayDate,
+    string Name,
+    bool IsRecurring = false,
+    string? Note = null);

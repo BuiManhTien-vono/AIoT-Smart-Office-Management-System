@@ -23,7 +23,8 @@ public sealed class OccupancyService(
     IWorkScheduleLookupContract workScheduleLookup,
     IObjectStorageService objectStorage,
     IInMemoryEventBus eventBus,
-    ILeaveLookupContract? leaveLookup = null) : IOccupancyService
+    ILeaveLookupContract? leaveLookup = null,
+    INightGuardLookupContract? nightGuardLookup = null) : IOccupancyService
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -361,6 +362,8 @@ public sealed class OccupancyService(
     public async Task<IReadOnlyList<SeatResponse>> GetSeatsAsync(
         Guid? departmentId = null,
         Guid? cameraId = null,
+        Guid? employeeId = null,
+        string? search = null,
         CancellationToken ct = default)
     {
         var query = dbContext.Seats.AsQueryable();
@@ -374,8 +377,17 @@ public sealed class OccupancyService(
             query = query.Where(s => s.CameraId == cameraId.Value);
         }
 
+        if (employeeId.HasValue)
+        {
+            query = query.Where(s => s.AssignedEmployeeId == employeeId.Value);
+        }
+
+        var normalizedSearch = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
         var seats = await query.OrderBy(s => s.SeatCode).ToListAsync(ct);
         var results = new List<SeatResponse>(seats.Count);
+        var nowUtc = DateTimeOffset.UtcNow;
+        var defaultLunchWindow = await workScheduleLookup.GetEmployeeLunchWindowAsync(null, ct);
+        var lunchWindowCache = new Dictionary<Guid, (bool HasShift, TimeOnly? LunchStart, TimeOnly? LunchEnd)>();
 
         foreach (var seat in seats)
         {
@@ -385,8 +397,37 @@ public sealed class OccupancyService(
                 emp = await employeeLookup.GetByIdAsync(seat.AssignedEmployeeId.Value, ct);
             }
 
+            if (normalizedSearch is not null)
+            {
+                bool matches =
+                    seat.SeatCode.Contains(normalizedSearch, StringComparison.OrdinalIgnoreCase) ||
+                    seat.SeatName.Contains(normalizedSearch, StringComparison.OrdinalIgnoreCase) ||
+                    (emp?.EmployeeCode.Contains(normalizedSearch, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                    (emp?.FullName.Contains(normalizedSearch, StringComparison.OrdinalIgnoreCase) ?? false);
+                if (!matches)
+                {
+                    continue;
+                }
+            }
+
+            (bool HasShift, TimeOnly? LunchStart, TimeOnly? LunchEnd) lunchWindow = defaultLunchWindow;
+            if (seat.AssignedEmployeeId.HasValue)
+            {
+                if (!lunchWindowCache.TryGetValue(seat.AssignedEmployeeId.Value, out lunchWindow))
+                {
+                    lunchWindow = await workScheduleLookup.GetEmployeeLunchWindowAsync(seat.AssignedEmployeeId.Value, ct);
+                    lunchWindowCache[seat.AssignedEmployeeId.Value] = lunchWindow;
+                }
+            }
+
+            var (hasLunchBreak, lunchStartStr, lunchEndStr, isLunchMuted) = ComputeLunchStatus(
+                lunchWindow.HasShift,
+                lunchWindow.LunchStart,
+                lunchWindow.LunchEnd,
+                nowUtc);
+
             var points = DeserializePolygon(seat.PolygonPointsJson);
-            results.Add(MapSeatResponse(seat, points, emp));
+            results.Add(MapSeatResponse(seat, points, emp, hasLunchBreak, lunchStartStr, lunchEndStr, isLunchMuted));
         }
 
         return results;
@@ -525,6 +566,11 @@ public sealed class OccupancyService(
                 SeatProlongedAlertEmitted[seat.Id] = false;
             }
 
+            var (hasShift, lunchStart, lunchEnd) = await workScheduleLookup.GetEmployeeLunchWindowAsync(
+                seat.AssignedEmployeeId,
+                ct);
+            bool hasLunchBreak = !hasShift || (lunchStart.HasValue && lunchEnd.HasValue);
+
             var evalContext = new SeatStateMachine.StateEvaluationContext(
                 CurrentState: effectiveCurrentState,
                 StateUpdatedAtUtc: seat.StateUpdatedAt,
@@ -536,9 +582,12 @@ public sealed class OccupancyService(
                 DetectedEmployeeId: obs.DetectedEmployeeId,
                 CapturedAtUtc: capturedAtUtc,
                 ProlongedAbsenceThresholdSeconds: request.ProlongedAbsenceThresholdSeconds ?? SeatStateMachine.DefaultProlongedAbsenceSeconds,
+                LunchStart: lunchStart,
+                LunchEnd: lunchEnd,
                 HasApprovedExemption: hasApprovedExemption,
                 IsPaidExemption: isPaidExemption,
-                ExemptionLeaveType: exemptionLeaveType);
+                ExemptionLeaveType: exemptionLeaveType,
+                HasLunchBreak: hasLunchBreak);
 
             var outcome = SeatStateMachine.Evaluate(evalContext);
 
@@ -576,7 +625,10 @@ public sealed class OccupancyService(
                     outcome.PreviousState,
                     outcome.NewState,
                     outcome.PreviousStateDurationSeconds,
-                    seat.ActiveSecondsToday));
+                    seat.ActiveSecondsToday,
+                    outcome.IsLunchMuted,
+                    hasLunchBreak ? (lunchStart ?? SeatStateMachine.DefaultLunchStart).ToString("HH:mm") : null,
+                    hasLunchBreak ? (lunchEnd ?? SeatStateMachine.DefaultLunchEnd).ToString("HH:mm") : null));
 
                 // Nếu nhân viên đang ở PRESENT hoặc TEMP_AWAY -> Reset cờ đã báo vắng mặt cho bàn này
                 if (outcome.NewState == SeatStateMachine.StatePresent || outcome.NewState == SeatStateMachine.StateTempAway)
@@ -646,54 +698,69 @@ public sealed class OccupancyService(
                 }
 
                 // Kiểm tra Cảnh báo An ninh Chỗ ngồi khi nhân viên vừa bắt đầu hiện diện (FSM chuyển sang PRESENT)
-                if (outcome.NewState == SeatStateMachine.StatePresent &&
-                    seat.AssignedEmployeeId.HasValue &&
-                    !hasApprovedExemption)
+                if (outcome.NewState == SeatStateMachine.StatePresent && !hasApprovedExemption)
                 {
-                    var localTime = capturedAtUtc.ToOffset(TimeSpan.FromHours(7));
-                    var workDate = DateOnly.FromDateTime(localTime.DateTime);
-                    bool hasCheckedIn = await workScheduleLookup.HasEmployeeCheckedInTodayAsync(
-                        seat.AssignedEmployeeId.Value,
-                        workDate,
-                        ct);
+                    bool isNightGuard = nightGuardLookup is not null &&
+                                        await nightGuardLookup.IsNightGuardActiveAsync(capturedAtUtc, ct);
 
-                    if (!hasCheckedIn)
+                    if (isNightGuard)
                     {
-                        // Kịch bản 1: Người lạ / Chưa check-in vào chỗ làm việc trong khi nhân viên đó chưa chấm công vào công ty
-                        var actionSummary = $"Phát hiện người lạ/chưa check-in chiếm chỗ tại bàn {seat.SeatCode} trong khi nhân viên chưa check-in vào công ty.";
-                        var incidentId = Guid.NewGuid();
-                        var snapshotToSave = !string.IsNullOrWhiteSpace(request.SnapshotBase64)
-                            ? request.SnapshotBase64
-                            : LatestCameraSnapshots.GetValueOrDefault(camera.Id);
-                        string snapshotObjectKey = await TrySaveDeskSnapshotAsync(incidentId, capturedAtUtc, snapshotToSave, ct);
-
-                        pendingSecurityEvents.Add(new SecurityIncidentDetectedIntegrationEvent(
-                            Guid.NewGuid(),
-                            capturedAtUtc,
-                            incidentId,
-                            camera.Id,
-                            seat.DepartmentId,
-                            seat.AssignedEmployeeId,
-                            "LEVEL_3_BREACH",
-                            snapshotObjectKey,
-                            IncidentType: "STRANGER_AT_UNCHECKED_DESK",
-                            SeatCode: seat.SeatCode,
-                            ActionSummary: actionSummary));
-                    }
-                    else
-                    {
-                        // Kịch bản 2: Nhân viên ĐÃ CHẤM CÔNG và vào bàn làm việc -> Kiểm tra ca làm việc & đơn OT
-                        var scheduleCheck = await workScheduleLookup.ValidateEmployeePresenceTimeAsync(
-                            seat.AssignedEmployeeId.Value,
-                            capturedAtUtc,
-                            gracePeriodMinutes: 20,
-                            ct);
-
-                        // Nếu ĐÃ ĐƯỢC DUYỆT OT (IsWithinApprovedOt) hoặc ĐANG TRONG CA HÀNH CHÍNH (+20p ân hạn) -> HỢP LỆ (Không báo lỗi)
-                        // Nếu ngoài ca hành chính VÀ CHƯA CÓ ĐƠN OT ĐƯỢC DUYỆT -> Báo Ngoài giờ chưa đăng ký OT
-                        if (!scheduleCheck.IsAuthorizedToWork)
+                        if (obs.DetectedEmployeeId.HasValue)
                         {
-                            var actionSummary = $"Cảnh báo hiện diện ngoài giờ chưa có đơn OT được duyệt: Nhân viên ngồi tại bàn {seat.SeatCode} ngoài ca hành chính (+20p ân hạn) và chưa có đơn OT phê duyệt.";
+                            var detectedEmpId = obs.DetectedEmployeeId.Value;
+                            var scheduleCheck = await workScheduleLookup.ValidateEmployeePresenceTimeAsync(
+                                detectedEmpId,
+                                capturedAtUtc,
+                                gracePeriodMinutes: 20,
+                                ct);
+
+                            if (scheduleCheck.IsWithinApprovedOt)
+                            {
+                                var incidentId = Guid.NewGuid();
+                                var snapshotToSave = !string.IsNullOrWhiteSpace(request.SnapshotBase64)
+                                    ? request.SnapshotBase64
+                                    : LatestCameraSnapshots.GetValueOrDefault(camera.Id);
+                                string snapshotObjectKey = await TrySaveDeskSnapshotAsync(incidentId, capturedAtUtc, snapshotToSave, ct);
+
+                                pendingSecurityEvents.Add(new SecurityIncidentDetectedIntegrationEvent(
+                                    Guid.NewGuid(),
+                                    capturedAtUtc,
+                                    incidentId,
+                                    camera.Id,
+                                    seat.DepartmentId,
+                                    detectedEmpId,
+                                    "LEVEL_1_OT",
+                                    snapshotObjectKey,
+                                    IncidentType: "APPROVED_OT_PRESENCE",
+                                    SeatCode: seat.SeatCode,
+                                    ActionSummary: $"[NIGHT GUARD] Nhân viên làm việc tại bàn {seat.SeatCode} trong khung giờ trực đêm với đơn OT đã được duyệt."));
+                            }
+                            else if (!scheduleCheck.IsAuthorizedToWork)
+                            {
+                                var actionSummary = $"[NIGHT GUARD] Cảnh báo Mức 2: Nhân viên hiện diện tại bàn {seat.SeatCode} ngoài giờ/cuối tuần/ngày lễ nhưng chưa có đơn OT được duyệt.";
+                                var incidentId = Guid.NewGuid();
+                                var snapshotToSave = !string.IsNullOrWhiteSpace(request.SnapshotBase64)
+                                    ? request.SnapshotBase64
+                                    : LatestCameraSnapshots.GetValueOrDefault(camera.Id);
+                                string snapshotObjectKey = await TrySaveDeskSnapshotAsync(incidentId, capturedAtUtc, snapshotToSave, ct);
+
+                                pendingSecurityEvents.Add(new SecurityIncidentDetectedIntegrationEvent(
+                                    Guid.NewGuid(),
+                                    capturedAtUtc,
+                                    incidentId,
+                                    camera.Id,
+                                    seat.DepartmentId,
+                                    detectedEmpId,
+                                    "LEVEL_2_UNAUTH",
+                                    snapshotObjectKey,
+                                    IncidentType: "UNREGISTERED_AFTER_HOURS_PRESENCE",
+                                    SeatCode: seat.SeatCode,
+                                    ActionSummary: actionSummary));
+                            }
+                        }
+                        else if (outcome.StateChanged)
+                        {
+                            var actionSummary = $"[NIGHT GUARD] Cảnh báo Mức 3: Phát hiện người lạ không xác định danh tính tại bàn {seat.SeatCode} trong giờ trực đêm.";
                             var incidentId = Guid.NewGuid();
                             var snapshotToSave = !string.IsNullOrWhiteSpace(request.SnapshotBase64)
                                 ? request.SnapshotBase64
@@ -707,11 +774,78 @@ public sealed class OccupancyService(
                                 camera.Id,
                                 seat.DepartmentId,
                                 seat.AssignedEmployeeId,
-                                "LEVEL_2_UNAUTH",
+                                "LEVEL_3_BREACH",
                                 snapshotObjectKey,
-                                IncidentType: "UNREGISTERED_AFTER_HOURS_PRESENCE",
+                                IncidentType: seat.AssignedEmployeeId.HasValue ? "STRANGER_AT_UNCHECKED_DESK" : "SECURITY_BREACH",
                                 SeatCode: seat.SeatCode,
                                 ActionSummary: actionSummary));
+                        }
+                    }
+                    else if (seat.AssignedEmployeeId.HasValue)
+                    {
+                        var localTime = capturedAtUtc.ToOffset(TimeSpan.FromHours(7));
+                        var workDate = DateOnly.FromDateTime(localTime.DateTime);
+                        bool hasCheckedIn = await workScheduleLookup.HasEmployeeCheckedInTodayAsync(
+                            seat.AssignedEmployeeId.Value,
+                            workDate,
+                            ct);
+
+                        if (!hasCheckedIn)
+                        {
+                            // Kịch bản 1: Người lạ / Chưa check-in vào chỗ làm việc trong khi nhân viên đó chưa chấm công vào công ty
+                            var actionSummary = $"Phát hiện người lạ/chưa check-in chiếm chỗ tại bàn {seat.SeatCode} trong khi nhân viên chưa check-in vào công ty.";
+                            var incidentId = Guid.NewGuid();
+                            var snapshotToSave = !string.IsNullOrWhiteSpace(request.SnapshotBase64)
+                                ? request.SnapshotBase64
+                                : LatestCameraSnapshots.GetValueOrDefault(camera.Id);
+                            string snapshotObjectKey = await TrySaveDeskSnapshotAsync(incidentId, capturedAtUtc, snapshotToSave, ct);
+
+                            pendingSecurityEvents.Add(new SecurityIncidentDetectedIntegrationEvent(
+                                Guid.NewGuid(),
+                                capturedAtUtc,
+                                incidentId,
+                                camera.Id,
+                                seat.DepartmentId,
+                                seat.AssignedEmployeeId,
+                                "LEVEL_3_BREACH",
+                                snapshotObjectKey,
+                                IncidentType: "STRANGER_AT_UNCHECKED_DESK",
+                                SeatCode: seat.SeatCode,
+                                ActionSummary: actionSummary));
+                        }
+                        else
+                        {
+                            // Kịch bản 2: Nhân viên ĐÃ CHẤM CÔNG và vào bàn làm việc -> Kiểm tra ca làm việc & đơn OT
+                            var scheduleCheck = await workScheduleLookup.ValidateEmployeePresenceTimeAsync(
+                                seat.AssignedEmployeeId.Value,
+                                capturedAtUtc,
+                                gracePeriodMinutes: 20,
+                                ct);
+
+                            // Nếu ĐÃ ĐƯỢC DUYỆT OT (IsWithinApprovedOt) hoặc ĐANG TRONG CA HÀNH CHÍNH (+20p ân hạn) -> HỢP LỆ (Không báo lỗi)
+                            // Nếu ngoài ca hành chính VÀ CHƯA CÓ ĐƠN OT ĐƯỢC DUYỆT -> Báo Ngoài giờ chưa đăng ký OT
+                            if (!scheduleCheck.IsAuthorizedToWork)
+                            {
+                                var actionSummary = $"Cảnh báo hiện diện ngoài giờ chưa có đơn OT được duyệt: Nhân viên ngồi tại bàn {seat.SeatCode} ngoài ca hành chính (+20p ân hạn) và chưa có đơn OT phê duyệt.";
+                                var incidentId = Guid.NewGuid();
+                                var snapshotToSave = !string.IsNullOrWhiteSpace(request.SnapshotBase64)
+                                    ? request.SnapshotBase64
+                                    : LatestCameraSnapshots.GetValueOrDefault(camera.Id);
+                                string snapshotObjectKey = await TrySaveDeskSnapshotAsync(incidentId, capturedAtUtc, snapshotToSave, ct);
+
+                                pendingSecurityEvents.Add(new SecurityIncidentDetectedIntegrationEvent(
+                                    Guid.NewGuid(),
+                                    capturedAtUtc,
+                                    incidentId,
+                                    camera.Id,
+                                    seat.DepartmentId,
+                                    seat.AssignedEmployeeId,
+                                    "LEVEL_2_UNAUTH",
+                                    snapshotObjectKey,
+                                    IncidentType: "UNREGISTERED_AFTER_HOURS_PRESENCE",
+                                    SeatCode: seat.SeatCode,
+                                    ActionSummary: actionSummary));
+                            }
                         }
                     }
                 }
@@ -834,10 +968,36 @@ public sealed class OccupancyService(
             camera.CreatedAt);
     }
 
+    private static (bool HasLunchBreak, string? LunchStart, string? LunchEnd, bool IsLunchMuted) ComputeLunchStatus(
+        bool hasShift,
+        TimeOnly? lunchStart,
+        TimeOnly? lunchEnd,
+        DateTimeOffset nowUtc)
+    {
+        bool hasLunchBreak = !hasShift || (lunchStart.HasValue && lunchEnd.HasValue);
+        if (!hasLunchBreak)
+        {
+            return (false, null, null, false);
+        }
+
+        var effStart = lunchStart ?? SeatStateMachine.DefaultLunchStart;
+        var effEnd = lunchEnd ?? SeatStateMachine.DefaultLunchEnd;
+        var currentTime = VietnamDateTime.ToVietnamTimeOnly(nowUtc);
+        bool isLunch = effStart <= effEnd
+            ? currentTime >= effStart && currentTime <= effEnd
+            : currentTime >= effStart || currentTime <= effEnd;
+
+        return (true, effStart.ToString("HH:mm"), effEnd.ToString("HH:mm"), isLunch);
+    }
+
     private static SeatResponse MapSeatResponse(
         Seat seat,
         IReadOnlyList<PolygonPointDto> points,
-        EmployeeContractDto? assignedEmployee)
+        EmployeeContractDto? assignedEmployee,
+        bool hasLunchBreak = true,
+        string? lunchStart = null,
+        string? lunchEnd = null,
+        bool isLunchMuted = false)
     {
         return new SeatResponse(
             seat.Id,
@@ -852,7 +1012,11 @@ public sealed class OccupancyService(
             points,
             seat.CurrentState,
             seat.ActiveSecondsToday,
-            seat.StateUpdatedAt);
+            seat.StateUpdatedAt,
+            hasLunchBreak,
+            lunchStart,
+            lunchEnd,
+            isLunchMuted);
     }
 
     public async Task<Result<int>> ResetCameraSeatsAsync(string cameraCode, CancellationToken ct = default)

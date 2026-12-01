@@ -89,12 +89,14 @@ export async function uploadCalibrationFrame(
 
 export async function listSeats(
   token: string,
-  options?: { departmentId?: string; cameraId?: string },
+  options?: { departmentId?: string; cameraId?: string; employeeId?: string; search?: string },
   signal?: AbortSignal
 ): Promise<Seat[]> {
   const params = new URLSearchParams()
   if (options?.departmentId) params.set('departmentId', options.departmentId)
   if (options?.cameraId) params.set('cameraId', options.cameraId)
+  if (options?.employeeId) params.set('employeeId', options.employeeId)
+  if (options?.search?.trim()) params.set('search', options.search.trim())
   const qs = params.toString() ? `?${params.toString()}` : ''
 
   return apiRequest<Seat[]>(`/occupancy/seats${qs}`, {
@@ -241,9 +243,15 @@ export async function testDetectPreview(
 export async function getSeatMap(
   token: string,
   departmentId?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  search?: string,
+  employeeId?: string
 ): Promise<Seat[]> {
-  const query = departmentId ? `?departmentId=${encodeURIComponent(departmentId)}` : ''
+  const params = new URLSearchParams()
+  if (departmentId) params.set('departmentId', departmentId)
+  if (employeeId) params.set('employeeId', employeeId)
+  if (search?.trim()) params.set('search', search.trim())
+  const query = params.toString() ? `?${params.toString()}` : ''
   return apiRequest<Seat[]>(`/occupancy/seat-map${query}`, {
     method: 'GET',
     token,

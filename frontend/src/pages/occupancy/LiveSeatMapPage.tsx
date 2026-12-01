@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from 'react'
+import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { HubConnectionState } from '@microsoft/signalr'
 import {
   Broadcast,
@@ -9,6 +9,7 @@ import {
   Television,
   SquaresFour,
   Table,
+  MagnifyingGlass,
 } from '@phosphor-icons/react'
 import { LiveSeatMapGrid } from '../../components/seat-map/LiveSeatMapGrid'
 import { MultiCameraMonitorView } from '../../components/seat-map/MultiCameraMonitorView'
@@ -64,6 +65,11 @@ export function LiveSeatMapPage({ session }: Props) {
   )
   const [alerts, setAlerts] = useState<AlertToast[]>([])
   const [selectedSeatDetail, setSelectedSeatDetail] = useState<Seat | null>(null)
+  const [seatSearch, setSeatSearch] = useState('')
+  const [searchFocused, setSearchFocused] = useState(false)
+  const [highlightedSeatId, setHighlightedSeatId] = useState<string | null>(null)
+  const [focusCameraId, setFocusCameraId] = useState<string | null>(null)
+  const deepLinkHandledRef = useRef<string | null>(null)
 
   const activeDeptRef = useRef(selectedDeptId)
   useEffect(() => {
@@ -115,6 +121,60 @@ export function LiveSeatMapPage({ session }: Props) {
     void loadSeatMap()
   }, [loadSeatMap])
 
+  // Xử lý deep-link #/occupancy/seat-map?seat=... hoặc ?employeeId=...
+  useEffect(() => {
+    if (seats.length === 0) return
+    const hashQuery = window.location.hash.split('?')[1] || ''
+    if (!hashQuery || deepLinkHandledRef.current === hashQuery) return
+    const params = new URLSearchParams(hashQuery)
+    const targetSeatCode = params.get('seat')?.trim().toLowerCase()
+    const targetEmployeeId = params.get('employeeId')?.trim().toLowerCase()
+    if (!targetSeatCode && !targetEmployeeId) return
+
+    const matched = seats.find(s =>
+      (targetSeatCode && s.seatCode.toLowerCase() === targetSeatCode) ||
+      (targetEmployeeId && s.assignedEmployeeId?.toLowerCase() === targetEmployeeId)
+    )
+    if (matched) {
+      deepLinkHandledRef.current = hashQuery
+      setSeatSearch(matched.assignedEmployeeName ? `${matched.seatCode} - ${matched.assignedEmployeeName}` : matched.seatCode)
+      setHighlightedSeatId(matched.id)
+      setFocusCameraId(matched.cameraId)
+      setViewMode('multi-camera')
+      setSelectedSeatDetail(matched)
+    }
+  }, [seats])
+
+  const searchSuggestions = useMemo(() => {
+    const q = seatSearch.trim().toLowerCase()
+    if (!q) return []
+    return seats
+      .filter(s =>
+        s.seatCode.toLowerCase().includes(q) ||
+        s.seatName.toLowerCase().includes(q) ||
+        (s.assignedEmployeeCode?.toLowerCase().includes(q) ?? false) ||
+        (s.assignedEmployeeName?.toLowerCase().includes(q) ?? false)
+      )
+      .slice(0, 8)
+  }, [seats, seatSearch])
+
+  const handleSelectSearchSeat = (seat: Seat) => {
+    setSearchFocused(false)
+    setSeatSearch(seat.assignedEmployeeName ? `${seat.seatCode} • ${seat.assignedEmployeeName}` : seat.seatCode)
+    setHighlightedSeatId(seat.id)
+    setFocusCameraId(seat.cameraId)
+    if (viewMode !== 'multi-camera') {
+      handleViewModeChange('multi-camera')
+    }
+    setSelectedSeatDetail(seat)
+  }
+
+  const handleClearSearch = () => {
+    setSeatSearch('')
+    setHighlightedSeatId(null)
+    setFocusCameraId(null)
+  }
+
   // 3. Khởi tạo kết nối SignalR & Lắng nghe sự kiện đẩy thời gian thực
   useEffect(() => {
     const unsubState = signalrService.onConnectionState(state => {
@@ -137,6 +197,9 @@ export function LiveSeatMapPage({ session }: Props) {
             currentState: event.newState,
             activeSecondsToday: event.activeSecondsToday,
             stateUpdatedAt: event.occurredOnUtc,
+            isLunchMuted: event.isLunchMuted ?? existing.isLunchMuted,
+            lunchStart: event.lunchStart ?? existing.lunchStart,
+            lunchEnd: event.lunchEnd ?? existing.lunchEnd,
           }
           return updated
         })
@@ -226,6 +289,64 @@ export function LiveSeatMapPage({ session }: Props) {
         </div>
 
         <div className="seat-map-actions-wrap">
+          {/* Tìm kiếm bàn / nhân viên theo vị trí camera */}
+          <div className="seat-search-box">
+            <MagnifyingGlass size={15} className="seat-search-icon" />
+            <input
+              type="text"
+              value={seatSearch}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
+              onChange={e => {
+                setSeatSearch(e.target.value)
+                setSearchFocused(true)
+                if (!e.target.value.trim()) {
+                  setHighlightedSeatId(null)
+                  setFocusCameraId(null)
+                }
+              }}
+              placeholder="Tìm mã bàn, tên hoặc mã NV..."
+              aria-label="Tìm kiếm chỗ ngồi theo bàn hoặc nhân viên"
+            />
+            {seatSearch && (
+              <button
+                type="button"
+                className="seat-search-clear"
+                onClick={handleClearSearch}
+                title="Xóa tìm kiếm"
+              >
+                <X size={13} weight="bold" />
+              </button>
+            )}
+            {searchFocused && seatSearch.trim() && (
+              <div className="seat-search-dropdown">
+                {searchSuggestions.length === 0 ? (
+                  <div className="seat-search-empty">Không tìm thấy vị trí phù hợp</div>
+                ) : (
+                  searchSuggestions.map(s => (
+                    <button
+                      type="button"
+                      key={s.id}
+                      className="seat-search-item"
+                      onMouseDown={e => {
+                        e.preventDefault()
+                        handleSelectSearchSeat(s)
+                      }}
+                    >
+                      <div className="seat-search-item-main">
+                        <strong>{s.seatCode}</strong>
+                        <span>{s.assignedEmployeeName ? `${s.assignedEmployeeName} (${s.assignedEmployeeCode || ''})` : s.seatName}</span>
+                      </div>
+                      <small className="muted">
+                        Cam: {cameras.find(c => c.id === s.cameraId)?.cameraCode || s.cameraId.slice(0, 6)}
+                      </small>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Badge Trạng thái SignalR */}
           <div className={`signalr-status-badge ${statusClass}`} title="Trạng thái WebSocket SignalR">
             <span className="status-indicator-dot" />
@@ -343,6 +464,8 @@ export function LiveSeatMapPage({ session }: Props) {
             <MultiCameraMonitorView
               cameras={cameras}
               seats={seats}
+              highlightedSeatId={highlightedSeatId}
+              focusCameraId={focusCameraId}
               onSelectSeat={seat => setSelectedSeatDetail(seat)}
               onResetCamera={handleResetCamera}
             />

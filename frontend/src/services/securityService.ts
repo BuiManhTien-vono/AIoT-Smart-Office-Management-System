@@ -6,6 +6,8 @@ import type {
   OtRegistration,
   CreateOtRequest,
   UpdateOtApprovalRequest,
+  PublicHoliday,
+  CreatePublicHolidayRequest,
 } from '../types/security.types'
 
 /**
@@ -153,4 +155,40 @@ export function formatMediaUrl(url?: string | null, incidentId?: string): string
     return url.replace('http://minio:9000', 'http://localhost:9000')
   }
   return url
+}
+
+export async function listPublicHolidays(
+  token: string,
+  signal?: AbortSignal
+): Promise<PublicHoliday[]> {
+  return apiRequest<PublicHoliday[]>('/security/holidays', {
+    method: 'GET',
+    token,
+    signal,
+  })
+}
+
+export async function createPublicHoliday(
+  token: string,
+  body: CreatePublicHolidayRequest,
+  signal?: AbortSignal
+): Promise<PublicHoliday> {
+  return apiRequest<PublicHoliday>('/security/holidays', {
+    method: 'POST',
+    token,
+    body: JSON.stringify(body),
+    signal,
+  })
+}
+
+export async function deletePublicHoliday(
+  token: string,
+  holidayId: string,
+  signal?: AbortSignal
+): Promise<void> {
+  await apiRequest<void>(`/security/holidays/${holidayId}`, {
+    method: 'DELETE',
+    token,
+    signal,
+  })
 }

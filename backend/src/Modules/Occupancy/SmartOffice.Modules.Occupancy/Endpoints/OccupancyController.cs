@@ -107,9 +107,11 @@ public sealed class OccupancyController(IOccupancyService occupancyService) : Co
     public async Task<IActionResult> GetSeats(
         [FromQuery] Guid? departmentId,
         [FromQuery] Guid? cameraId,
+        [FromQuery] Guid? employeeId,
+        [FromQuery] string? search,
         CancellationToken ct)
     {
-        var seats = await occupancyService.GetSeatsAsync(departmentId, cameraId, ct);
+        var seats = await occupancyService.GetSeatsAsync(departmentId, cameraId, employeeId, search, ct);
         return Ok(seats);
     }
 

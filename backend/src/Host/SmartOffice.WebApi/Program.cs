@@ -15,6 +15,8 @@ using SmartOffice.Modules.Reporting.Application.Services;
 using SmartOffice.Modules.Reporting.Domain;
 using SmartOffice.Modules.Reporting.Infrastructure;
 using SmartOffice.Modules.Security;
+using SmartOffice.Modules.Security.Domain;
+using SmartOffice.Modules.Security.Infrastructure;
 using SmartOffice.WebApi.Middleware;
 using SmartOffice.WebApi.Swagger;
 
@@ -95,6 +97,7 @@ static async Task SeedInitialDemoDataAsync(IServiceProvider rootProvider)
     var bioDb = scope.ServiceProvider.GetRequiredService<BiometricsDbContext>();
     var attDb = scope.ServiceProvider.GetRequiredService<AttendanceDbContext>();
     var occDb = scope.ServiceProvider.GetRequiredService<OccupancyDbContext>();
+    var secDb = scope.ServiceProvider.GetRequiredService<SecurityDbContext>();
     var repDb = scope.ServiceProvider.GetRequiredService<ReportingDbContext>();
 
     try
@@ -174,6 +177,61 @@ static async Task SeedInitialDemoDataAsync(IServiceProvider rootProvider)
                 ALTER TABLE IF EXISTS reporting.daily_department_summaries
                     ADD COLUMN IF NOT EXISTS revoked_count INT NOT NULL DEFAULT 0;
                 """);
+        }
+
+        if (secDb.Database.IsRelational())
+        {
+            await secDb.Database.ExecuteSqlRawAsync("""
+                CREATE TABLE IF NOT EXISTS security.public_holidays (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    holiday_date DATE NOT NULL,
+                    name VARCHAR(150) NOT NULL,
+                    is_recurring BOOLEAN NOT NULL DEFAULT FALSE,
+                    note VARCHAR(255),
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_public_holidays_date
+                    ON security.public_holidays(holiday_date);
+                """);
+        }
+
+        if (!await secDb.PublicHolidays.AnyAsync())
+        {
+            secDb.PublicHolidays.AddRange(
+                new PublicHoliday
+                {
+                    Id = Guid.Parse("55555555-5555-5555-5555-555555550001"),
+                    HolidayDate = new DateOnly(2026, 1, 1),
+                    Name = "Tết Dương lịch",
+                    IsRecurring = true,
+                    Note = "Ngày nghỉ lễ quốc gia hàng năm"
+                },
+                new PublicHoliday
+                {
+                    Id = Guid.Parse("55555555-5555-5555-5555-555555550002"),
+                    HolidayDate = new DateOnly(2026, 4, 30),
+                    Name = "Ngày Giải phóng miền Nam",
+                    IsRecurring = true,
+                    Note = "Ngày nghỉ lễ quốc gia hàng năm"
+                },
+                new PublicHoliday
+                {
+                    Id = Guid.Parse("55555555-5555-5555-5555-555555550003"),
+                    HolidayDate = new DateOnly(2026, 5, 1),
+                    Name = "Ngày Quốc tế Lao động",
+                    IsRecurring = true,
+                    Note = "Ngày nghỉ lễ quốc gia hàng năm"
+                },
+                new PublicHoliday
+                {
+                    Id = Guid.Parse("55555555-5555-5555-5555-555555550004"),
+                    HolidayDate = new DateOnly(2026, 9, 2),
+                    Name = "Ngày Quốc khánh Việt Nam",
+                    IsRecurring = true,
+                    Note = "Ngày nghỉ lễ quốc gia hàng năm"
+                });
+            await secDb.SaveChangesAsync();
         }
 
         var deptItId = Guid.Parse("11111111-1111-1111-1111-111111111101");

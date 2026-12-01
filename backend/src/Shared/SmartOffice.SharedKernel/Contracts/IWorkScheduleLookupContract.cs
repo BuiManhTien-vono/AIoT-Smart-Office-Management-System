@@ -40,5 +40,15 @@ public interface IWorkScheduleLookupContract
         Guid employeeId,
         DateOnly workDate,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Lấy khung giờ nghỉ trưa của ca làm việc gắn với nhân viên (hoặc ca mặc định).
+    /// HasShift = true và LunchStart/LunchEnd = null nghĩa là ca cấu hình KHÔNG nghỉ trưa.
+    /// HasShift = false nghĩa là chưa cấu hình ca làm việc nào (fallback 12:00 - 13:30).
+    /// </summary>
+    Task<(bool HasShift, TimeOnly? LunchStart, TimeOnly? LunchEnd)> GetEmployeeLunchWindowAsync(
+        Guid? employeeId,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<(bool, TimeOnly?, TimeOnly?)>((false, null, null));
 }
 

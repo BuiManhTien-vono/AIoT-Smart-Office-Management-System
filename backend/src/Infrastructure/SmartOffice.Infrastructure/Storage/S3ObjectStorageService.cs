@@ -72,13 +72,14 @@ public sealed class S3ObjectStorageService(
         bool syncedRemote = false;
         if (options.UseRemoteS3Put)
         {
-            syncedRemote = await TryPutObjectToS3ServerAsync(
+            await PutObjectToS3ServerOrThrowAsync(
                 normalizedKey,
                 payloadBytes,
                 normalizedContentType,
                 sha256Hex,
                 nowUtc,
                 cancellationToken);
+            syncedRemote = true;
         }
 
         _objectRegistry[normalizedKey] = new StoredObjectMetadata(
@@ -206,7 +207,7 @@ public sealed class S3ObjectStorageService(
         return Task.FromResult(presignedUrl);
     }
 
-    private async Task<bool> TryPutObjectToS3ServerAsync(
+    private async Task PutObjectToS3ServerOrThrowAsync(
         string normalizedKey,
         byte[] payloadBytes,
         string contentType,
@@ -214,48 +215,70 @@ public sealed class S3ObjectStorageService(
         DateTimeOffset nowUtc,
         CancellationToken cancellationToken)
     {
+        var endpoint = options.Endpoint.TrimEnd('/');
+        var bucket = options.BucketName.Trim('/');
+        var region = string.IsNullOrWhiteSpace(options.Region) ? "auto" : options.Region.Trim();
+        var amzDate = nowUtc.ToString("yyyyMMdd'T'HHmmss'Z'");
+        var dateStamp = nowUtc.ToString("yyyyMMdd");
+        var hostAuthority = new Uri(endpoint).Authority;
+
+        const string signedHeaders = "content-type;host;x-amz-content-sha256;x-amz-date";
+        var canonicalHeaders =
+            $"content-type:{contentType}\n" +
+            $"host:{hostAuthority}\n" +
+            $"x-amz-content-sha256:{payloadSha256Hex}\n" +
+            $"x-amz-date:{amzDate}\n";
+
+        var canonicalRequest =
+            $"PUT\n" +
+            $"/{bucket}/{normalizedKey}\n" +
+            $"\n" +
+            $"{canonicalHeaders}\n" +
+            $"{signedHeaders}\n" +
+            $"{payloadSha256Hex}";
+
+        var signature = ComputeAwsV4Signature(options.SecretKey, dateStamp, amzDate, region, "s3", canonicalRequest);
+        var credentialScope = $"{dateStamp}/{region}/s3/aws4_request";
+        var authorizationHeader =
+            $"AWS4-HMAC-SHA256 Credential={options.AccessKey}/{credentialScope}, SignedHeaders={signedHeaders}, Signature={signature}";
+
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"{endpoint}/{bucket}/{normalizedKey}");
+        request.Content = new ByteArrayContent(payloadBytes);
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+        request.Headers.TryAddWithoutValidation("x-amz-date", amzDate);
+        request.Headers.TryAddWithoutValidation("x-amz-content-sha256", payloadSha256Hex);
+        request.Headers.TryAddWithoutValidation("Authorization", authorizationHeader);
+
         try
         {
-            var endpoint = options.Endpoint.TrimEnd('/');
-            var bucket = options.BucketName.Trim('/');
-            var region = string.IsNullOrWhiteSpace(options.Region) ? "auto" : options.Region.Trim();
-            var amzDate = nowUtc.ToString("yyyyMMdd'T'HHmmss'Z'");
-            var dateStamp = nowUtc.ToString("yyyyMMdd");
-            var hostAuthority = new Uri(endpoint).Authority;
-
-            const string signedHeaders = "content-type;host;x-amz-content-sha256;x-amz-date";
-            var canonicalHeaders =
-                $"content-type:{contentType}\n" +
-                $"host:{hostAuthority}\n" +
-                $"x-amz-content-sha256:{payloadSha256Hex}\n" +
-                $"x-amz-date:{amzDate}\n";
-
-            var canonicalRequest =
-                $"PUT\n" +
-                $"/{bucket}/{normalizedKey}\n" +
-                $"\n" +
-                $"{canonicalHeaders}\n" +
-                $"{signedHeaders}\n" +
-                $"{payloadSha256Hex}";
-
-            var signature = ComputeAwsV4Signature(options.SecretKey, dateStamp, amzDate, region, "s3", canonicalRequest);
-            var credentialScope = $"{dateStamp}/{region}/s3/aws4_request";
-            var authorizationHeader =
-                $"AWS4-HMAC-SHA256 Credential={options.AccessKey}/{credentialScope}, SignedHeaders={signedHeaders}, Signature={signature}";
-
-            using var request = new HttpRequestMessage(HttpMethod.Put, $"{endpoint}/{bucket}/{normalizedKey}");
-            request.Content = new ByteArrayContent(payloadBytes);
-            request.Content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
-            request.Headers.TryAddWithoutValidation("x-amz-date", amzDate);
-            request.Headers.TryAddWithoutValidation("x-amz-content-sha256", payloadSha256Hex);
-            request.Headers.TryAddWithoutValidation("Authorization", authorizationHeader);
-
             using var response = await _httpClient.SendAsync(request, cancellationToken);
-            return response.IsSuccessStatusCode;
+            if (!response.IsSuccessStatusCode)
+            {
+                var statusCode = (int)response.StatusCode;
+                string responseBody = string.Empty;
+                try
+                {
+                    responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+                }
+                catch
+                {
+                    // Ignore body read error
+                }
+
+                var errorDetail = $"Đẩy tệp '{normalizedKey}' lên Object Storage ({options.Provider}) thất bại: HTTP {statusCode} {response.ReasonPhrase}. Body: {responseBody}";
+                Console.Error.WriteLine($"[S3ObjectStorageService] {errorDetail}");
+                throw new ObjectStorageUploadException(errorDetail, statusCode);
+            }
         }
-        catch
+        catch (ObjectStorageUploadException)
         {
-            return false;
+            throw;
+        }
+        catch (Exception ex)
+        {
+            var errorDetail = $"Lỗi kết nối khi đẩy tệp '{normalizedKey}' lên Object Storage ({options.Provider}): {ex.Message}";
+            Console.Error.WriteLine($"[S3ObjectStorageService] {errorDetail}");
+            throw new ObjectStorageUploadException(errorDetail, null, ex);
         }
     }
 

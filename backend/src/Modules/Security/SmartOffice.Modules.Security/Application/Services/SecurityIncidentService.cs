@@ -22,7 +22,9 @@ public sealed class SecurityIncidentService(
     IEmployeeLookupContract employeeLookup,
     IObjectStorageService objectStorage,
     IInMemoryEventBus eventBus,
-    IEmployeeTelegramNotifier? telegramNotifier = null) : ISecurityIncidentService
+    IEmployeeTelegramNotifier? telegramNotifier = null,
+    IUserLookupContract? userLookup = null)
+    : ISecurityIncidentService, IHolidayLookupContract, INightGuardLookupContract
 {
     public const string AlertLevel1ApprovedOt = "LEVEL_1_OT";
     public const string AlertLevel2UnauthorizedPresence = "LEVEL_2_UNAUTH";
@@ -55,15 +57,16 @@ public sealed class SecurityIncidentService(
     public NightGuardStatusResponse CheckNightGuardStatus(DateTimeOffset? checkTimeUtc = null)
     {
         var now = checkTimeUtc ?? DateTimeOffset.UtcNow;
-        var dayOfWeek = now.DayOfWeek;
-        var timeOfDay = TimeOnly.FromDateTime(now.DateTime);
+        var vnTime = VietnamDateTime.ToVietnamTime(now);
+        var dayOfWeek = vnTime.DayOfWeek;
+        var timeOfDay = TimeOnly.FromDateTime(vnTime.DateTime);
 
         if (dayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
         {
             return new NightGuardStatusResponse(
                 now,
                 true,
-                $"Chế độ Trực đêm (Night Guard) đang BẬT toàn thời gian vào ngày cuối tuần ({dayOfWeek}).");
+                $"Chế độ Trực đêm (Night Guard) đang BẬT toàn thời gian vào ngày cuối tuần ({dayOfWeek}, giờ VN {vnTime:dd/MM/yyyy HH:mm}).");
         }
 
         if (timeOfDay >= NightGuardStart || timeOfDay <= NightGuardEnd)
@@ -71,13 +74,110 @@ public sealed class SecurityIncidentService(
             return new NightGuardStatusResponse(
                 now,
                 true,
-                $"Chế độ Trực đêm (Night Guard) đang BẬT trong khung giờ ngoài hành chính ({timeOfDay:HH:mm} thuộc 19:00 - 06:30).");
+                $"Chế độ Trực đêm (Night Guard) đang BẬT trong khung giờ ngoài hành chính ({timeOfDay:HH:mm} UTC+7 thuộc 19:00 - 06:30).");
         }
 
         return new NightGuardStatusResponse(
             now,
             false,
-            $"Đang trong khung giờ làm việc ban ngày ({timeOfDay:HH:mm}).");
+            $"Đang trong khung giờ làm việc ban ngày ({timeOfDay:HH:mm} UTC+7).");
+    }
+
+    public async Task<NightGuardStatusResponse> CheckNightGuardStatusAsync(
+        DateTimeOffset? checkTimeUtc = null,
+        CancellationToken ct = default)
+    {
+        var now = checkTimeUtc ?? DateTimeOffset.UtcNow;
+        var vnDate = VietnamDateTime.ToVietnamDateOnly(now);
+        var holiday = await FindMatchingHolidayAsync(vnDate, ct);
+        if (holiday is not null)
+        {
+            return new NightGuardStatusResponse(
+                now,
+                true,
+                $"Chế độ Trực đêm (Night Guard) đang BẬT cả ngày nhân dịp ngày lễ: {holiday.Name} ({vnDate:dd/MM/yyyy}).");
+        }
+
+        return CheckNightGuardStatus(now);
+    }
+
+    public async Task<bool> IsHolidayAsync(DateOnly date, CancellationToken cancellationToken = default)
+    {
+        var holiday = await FindMatchingHolidayAsync(date, cancellationToken);
+        return holiday is not null;
+    }
+
+    public async Task<bool> IsNightGuardActiveAsync(
+        DateTimeOffset? checkTimeUtc = null,
+        CancellationToken cancellationToken = default)
+    {
+        var status = await CheckNightGuardStatusAsync(checkTimeUtc, cancellationToken);
+        return status.IsNightGuardActive;
+    }
+
+    public async Task<IReadOnlyList<PublicHolidayResponse>> GetHolidaysAsync(CancellationToken ct = default)
+    {
+        var items = await dbContext.PublicHolidays
+            .AsNoTracking()
+            .OrderBy(x => x.HolidayDate)
+            .ToListAsync(ct);
+
+        return items
+            .Select(x => new PublicHolidayResponse(x.Id, x.HolidayDate, x.Name, x.IsRecurring, x.Note, x.CreatedAt))
+            .ToList();
+    }
+
+    public async Task<Result<PublicHolidayResponse>> CreateHolidayAsync(
+        CreatePublicHolidayRequest request,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(request.Name))
+        {
+            return Result.Failure<PublicHolidayResponse>(
+                new Error("INVALID_HOLIDAY_NAME", "Vui lòng nhập tên ngày lễ / ngày nghỉ công ty."));
+        }
+
+        var entity = new PublicHoliday
+        {
+            HolidayDate = request.HolidayDate,
+            Name = request.Name.Trim(),
+            IsRecurring = request.IsRecurring,
+            Note = string.IsNullOrWhiteSpace(request.Note) ? null : request.Note.Trim()
+        };
+
+        dbContext.PublicHolidays.Add(entity);
+        await dbContext.SaveChangesAsync(ct);
+
+        return Result.Success(new PublicHolidayResponse(
+            entity.Id,
+            entity.HolidayDate,
+            entity.Name,
+            entity.IsRecurring,
+            entity.Note,
+            entity.CreatedAt));
+    }
+
+    public async Task<Result<bool>> DeleteHolidayAsync(Guid holidayId, CancellationToken ct = default)
+    {
+        var entity = await dbContext.PublicHolidays.FirstOrDefaultAsync(x => x.Id == holidayId, ct);
+        if (entity is null)
+        {
+            return Result.Failure<bool>(new Error("HOLIDAY_NOT_FOUND", "Không tìm thấy ngày lễ cần xóa."));
+        }
+
+        dbContext.PublicHolidays.Remove(entity);
+        await dbContext.SaveChangesAsync(ct);
+        return Result.Success(true);
+    }
+
+    private Task<PublicHoliday?> FindMatchingHolidayAsync(DateOnly date, CancellationToken ct)
+    {
+        return dbContext.PublicHolidays
+            .AsNoTracking()
+            .FirstOrDefaultAsync(
+                x => x.HolidayDate == date ||
+                     (x.IsRecurring && x.HolidayDate.Month == date.Month && x.HolidayDate.Day == date.Day),
+                ct);
     }
 
     public async Task<Result<SecurityIncidentResponse>> EvaluateAndRecordDetectionAsync(
@@ -288,6 +388,25 @@ public sealed class SecurityIncidentService(
             : null;
         incident.DetectedAt = detectedAt;
         incident.ResolvedAt = alertLevel == AlertLevel1ApprovedOt ? detectedAt : null;
+
+        // Debounce 30 phút cho Mức 1 (APPROVED_OT_PRESENCE) theo từng nhân viên để không ghi log trùng lặp liên tục
+        if (alertLevel == AlertLevel1ApprovedOt && incident.DetectedEmployeeId.HasValue)
+        {
+            var debounceCutoff = detectedAt.AddMinutes(-30);
+            var existingLevel1 = await dbContext.SecurityIncidents
+                .AsNoTracking()
+                .Where(x => x.AlertLevel == AlertLevel1ApprovedOt &&
+                            x.DetectedEmployeeId == incident.DetectedEmployeeId.Value &&
+                            x.DetectedAt >= debounceCutoff &&
+                            x.DetectedAt <= detectedAt)
+                .OrderByDescending(x => x.DetectedAt)
+                .FirstOrDefaultAsync(ct);
+
+            if (existingLevel1 is not null)
+            {
+                return Result.Success(await MapIncidentResponseAsync(existingLevel1, employee, actionSummary, ct));
+            }
+        }
 
         dbContext.SecurityIncidents.Add(incident);
         await dbContext.SaveChangesAsync(ct);
@@ -503,6 +622,28 @@ public sealed class SecurityIncidentService(
 
         await dbContext.SaveChangesAsync(ct);
 
+        if (normalizedStatus == TicketFalseAlarm)
+        {
+            var feedbackKey = $"training_feedback/false_alarms/incident_{incident.Id:N}.jpg";
+            try
+            {
+                var snapResult = await GetIncidentSnapshotBytesAsync(incident.Id, ct);
+                if (snapResult.IsSuccess && snapResult.Value.Bytes.Length > 0)
+                {
+                    await using var feedbackStream = new MemoryStream(snapResult.Value.Bytes);
+                    await objectStorage.UploadFileAsync(
+                        feedbackKey,
+                        feedbackStream,
+                        snapResult.Value.ContentType,
+                        ct);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[FALSE-ALARM-FEEDBACK-WARN] Không thể lưu bản sao phản hồi huấn luyện ({feedbackKey}): {ex.Message}");
+            }
+        }
+
         EmployeeContractDto? emp = null;
         if (incident.DetectedEmployeeId.HasValue)
         {
@@ -600,6 +741,12 @@ public sealed class SecurityIncidentService(
                 _ => $"Ghi nhận sự cố an ninh [{incident.IncidentType}] tại vị trí {incident.SeatCode ?? incident.CameraId.ToString()}."
             };
 
+        string? resolvedByName = null;
+        if (incident.ResolvedByUserId.HasValue && userLookup is not null)
+        {
+            resolvedByName = await userLookup.GetUserFullNameAsync(incident.ResolvedByUserId.Value, ct);
+        }
+
         return new SecurityIncidentResponse(
             incident.Id,
             incident.CameraId,
@@ -620,6 +767,7 @@ public sealed class SecurityIncidentService(
             incident.ResolvedByUserId,
             incident.DetectedAt,
             incident.ResolvedAt,
-            effectiveSummary);
+            effectiveSummary,
+            resolvedByName);
     }
 }

@@ -97,9 +97,9 @@ const seatStateMeta: Record<string, { label: string; badge: string; color: strin
 }
 
 const alertLevelMeta: Record<string, { label: string; badge: string; color: string }> = {
-  LEVEL_1_APPROVED_OT: { label: 'Mức 1 · OT hợp lệ', badge: 'badge-info', color: '#2563eb' },
-  LEVEL_2_UNAUTHORIZED_PRESENCE: { label: 'Mức 2 · Ngoài giờ chưa đăng ký', badge: 'badge-warning', color: '#f59e0b' },
-  LEVEL_3_SECURITY_BREACH: { label: 'Mức 3 · Xâm nhập người lạ', badge: 'badge-danger', color: '#dc2626' },
+  LEVEL_1_OT: { label: 'Mức 1 · OT hợp lệ', badge: 'badge-info', color: '#2563eb' },
+  LEVEL_2_UNAUTH: { label: 'Mức 2 · Ngoài giờ chưa đăng ký', badge: 'badge-warning', color: '#f59e0b' },
+  LEVEL_3_BREACH: { label: 'Mức 3 · Xâm nhập người lạ', badge: 'badge-danger', color: '#dc2626' },
   SPOOFING_ATTEMPT: { label: 'Giả mạo sinh trắc (Spoofing)', badge: 'badge-danger', color: '#991b1b' },
 }
 
@@ -3826,9 +3826,9 @@ export function ReportingHubPage({ session }: { session: Session }) {
               <div className="security-level-list">
                 {(
                   [
-                    { key: 'LEVEL_1_APPROVED_OT', count: securityOtSummary.level1ApprovedOt },
-                    { key: 'LEVEL_2_UNAUTHORIZED_PRESENCE', count: securityOtSummary.level2Unauthorized },
-                    { key: 'LEVEL_3_SECURITY_BREACH', count: securityOtSummary.level3Breach },
+                    { key: 'LEVEL_1_OT', count: securityOtSummary.level1ApprovedOt },
+                    { key: 'LEVEL_2_UNAUTH', count: securityOtSummary.level2Unauthorized },
+                    { key: 'LEVEL_3_BREACH', count: securityOtSummary.level3Breach },
                     { key: 'SPOOFING_ATTEMPT', count: securityOtSummary.spoofingAttempts },
                   ] as const
                 ).map(item => {

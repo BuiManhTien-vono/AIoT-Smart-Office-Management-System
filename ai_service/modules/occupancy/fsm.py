@@ -36,3 +36,4 @@ class SeatState:
     away_duration_sec: float = 0.0
     occupant_head: Optional[Any] = None
     is_alert: bool = False
+    is_lunch_muted: bool = False

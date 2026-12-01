@@ -101,6 +101,9 @@ class OccupancySettings(BaseModel):
     away_alert_seconds: float = 15.0
     anti_flicker_frames: int = 15
     prolonged_away_sec: float = 15.0  # Rời chỗ >= 15 giây là cảnh báo & gửi mail (đồng bộ với Backend)
+    lunch_start: str = os.environ.get("OCCUPANCY_LUNCH_START", "12:00")
+    lunch_end: str = os.environ.get("OCCUPANCY_LUNCH_END", "13:30")
+    timezone_offset_hours: float = 7.0
     default_camera_code: str = os.environ.get("DEFAULT_CAMERA_CODE", "CAM_DESK_IT")
     state_sync_interval_sec: float = 2.0
     fallback_video_path: Optional[str] = "D:\\code\\lmao\\018.avi"

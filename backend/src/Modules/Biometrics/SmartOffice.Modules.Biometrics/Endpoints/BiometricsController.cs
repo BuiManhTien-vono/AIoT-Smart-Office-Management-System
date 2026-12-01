@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using SmartOffice.Modules.Biometrics.Application.DTOs;
 using SmartOffice.Modules.Biometrics.Application.Services;
+using SmartOffice.SharedKernel.Storage;
 
 namespace SmartOffice.Modules.Biometrics.Endpoints;
 
@@ -39,6 +40,18 @@ public sealed class BiometricsController(IBiometricsService biometricsService) :
     public async Task<IActionResult> GetEmployeeById(Guid id, CancellationToken ct)
     {
         var result = await biometricsService.GetEmployeeByIdAsync(id, ct);
+        if (result.IsFailure)
+        {
+            return NotFound(new { code = result.Error.Code, message = result.Error.Message });
+        }
+
+        return Ok(result.Value);
+    }
+
+    [HttpGet("employees/{id:guid}/samples")]
+    public async Task<IActionResult> GetEmployeeSamples(Guid id, CancellationToken ct)
+    {
+        var result = await biometricsService.GetEmployeeBiometricSamplesAsync(id, ct);
         if (result.IsFailure)
         {
             return NotFound(new { code = result.Error.Code, message = result.Error.Message });
@@ -131,19 +144,31 @@ public sealed class BiometricsController(IBiometricsService biometricsService) :
             return BadRequest(new { code = "EMPTY_FILE", message = "Vui lòng chọn tệp ảnh đại diện hợp lệ." });
         }
 
-        await using var stream = file.OpenReadStream();
-        var result = await biometricsService.UploadEmployeeAvatarAsync(
-            id,
-            stream,
-            file.ContentType ?? "image/jpeg",
-            ct);
-
-        if (result.IsFailure)
+        try
         {
-            return BadRequest(new { code = result.Error.Code, message = result.Error.Message });
-        }
+            await using var stream = file.OpenReadStream();
+            var result = await biometricsService.UploadEmployeeAvatarAsync(
+                id,
+                stream,
+                file.ContentType ?? "image/jpeg",
+                ct);
 
-        return Ok(result.Value);
+            if (result.IsFailure)
+            {
+                return BadRequest(new { code = result.Error.Code, message = result.Error.Message });
+            }
+
+            return Ok(result.Value);
+        }
+        catch (ObjectStorageUploadException ex)
+        {
+            return StatusCode(StatusCodes.Status502BadGateway, new
+            {
+                code = "OBJECT_STORAGE_UPLOAD_FAILED",
+                message = "Không thể tải ảnh đại diện lên kho lưu trữ Cloudflare R2.",
+                detail = ex.Message
+            });
+        }
     }
 
     [HttpPost("employees/{id:guid}/sample-image")]
@@ -158,20 +183,32 @@ public sealed class BiometricsController(IBiometricsService biometricsService) :
             return BadRequest(new { code = "EMPTY_FILE", message = "Vui lòng chọn tệp ảnh mẫu khuôn mặt hợp lệ." });
         }
 
-        await using var stream = file.OpenReadStream();
-        var result = await biometricsService.UploadBiometricSampleImageAsync(
-            id,
-            poseLabel,
-            stream,
-            file.ContentType ?? "image/jpeg",
-            ct);
-
-        if (result.IsFailure)
+        try
         {
-            return BadRequest(new { code = result.Error.Code, message = result.Error.Message });
-        }
+            await using var stream = file.OpenReadStream();
+            var result = await biometricsService.UploadBiometricSampleImageAsync(
+                id,
+                poseLabel,
+                stream,
+                file.ContentType ?? "image/jpeg",
+                ct);
 
-        return Ok(result.Value);
+            if (result.IsFailure)
+            {
+                return BadRequest(new { code = result.Error.Code, message = result.Error.Message });
+            }
+
+            return Ok(result.Value);
+        }
+        catch (ObjectStorageUploadException ex)
+        {
+            return StatusCode(StatusCodes.Status502BadGateway, new
+            {
+                code = "OBJECT_STORAGE_UPLOAD_FAILED",
+                message = "Không thể tải ảnh mẫu khuôn mặt lên kho lưu trữ Cloudflare R2.",
+                detail = ex.Message
+            });
+        }
     }
 
     [HttpGet("employees/{id:guid}/presigned-upload-url")]

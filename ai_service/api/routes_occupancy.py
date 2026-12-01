@@ -18,6 +18,8 @@ from shared.backend_client import BackendSyncClient
 from modules.occupancy.fsm import SeatStatus, SeatState
 from modules.occupancy.pipeline import OccupancyPipeline
 from modules.occupancy.geometry import is_point_in_polygon
+from modules.occupancy.night_guard import NightGuardScanner
+from shared.utils.ring_buffer import CircularRingBuffer
 
 router = APIRouter(prefix="/api/v1/occupancy", tags=["Occupancy Monitoring"])
 
@@ -25,9 +27,14 @@ occupancy_pipeline = OccupancyPipeline(
     seats=settings.occupancy.default_seats,
     away_alert_sec=settings.occupancy.away_alert_seconds,
     anti_flicker_frames=settings.occupancy.anti_flicker_frames,
-    prolonged_away_sec=settings.occupancy.prolonged_away_sec
+    prolonged_away_sec=settings.occupancy.prolonged_away_sec,
+    lunch_start=settings.occupancy.lunch_start,
+    lunch_end=settings.occupancy.lunch_end,
+    tz_offset_hours=settings.occupancy.timezone_offset_hours,
 )
 backend_client = BackendSyncClient()
+night_guard_scanner = NightGuardScanner(backend_client=backend_client)
+inference_ring_buffer = CircularRingBuffer(capacity=settings.occupancy.ring_buffer_capacity)
 
 
 class SeatConfigurationRequest(BaseModel):
@@ -381,6 +388,40 @@ def detect_preview(
                 )
             except Exception as exc:
                 print(f"[!] Lỗi đồng bộ state-sync sang backend: {exc}")
+
+        # Quét chế độ Trực đêm (Night Guard) độc lập khi có người xuất hiện ngoài giờ / ngày nghỉ / lễ
+        if frame is not None:
+            inference_ring_buffer.append(frame)
+
+        if sync_backend and backend_client and detections:
+            target_cam = (camera_code or settings.occupancy.default_camera_code).strip().upper()
+            first_dept_id = next(
+                (str(s.get("departmentId")) for s in seats_data if s.get("departmentId")),
+                None,
+            )
+            first_cam_id = next(
+                (str(s.get("cameraId")) for s in seats_data if s.get("cameraId")),
+                None,
+            )
+
+            def _upload_infer_level3_clip(inc_id: str, _cam: str) -> None:
+                clip_bytes = inference_ring_buffer.export_clip_bytes(fps=10.0)
+                if clip_bytes:
+                    backend_client.upload_security_incident_evidence_async(
+                        inc_id, clip_bytes, "VIDEO_CLIP"
+                    )
+
+            try:
+                night_guard_scanner.scan_if_active(
+                    frame=frame,
+                    detections=detections,
+                    camera_code=target_cam,
+                    camera_id=first_cam_id,
+                    department_id=first_dept_id,
+                    on_level3_incident=_upload_infer_level3_clip,
+                )
+            except Exception as ng_exc:
+                print(f"[!] Lỗi quét Night Guard: {ng_exc}")
 
         return {
             "status": "success",

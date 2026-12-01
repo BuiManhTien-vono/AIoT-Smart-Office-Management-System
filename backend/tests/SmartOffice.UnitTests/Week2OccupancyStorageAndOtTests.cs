@@ -51,7 +51,10 @@ public class Week2OccupancyStorageAndOtTests
         services.AddScoped<IOtService, OtService>();
         services.AddScoped<IOvertimeLookupContract, OtService>();
         services.AddScoped<ISecurityIncidentService, SecurityIncidentService>();
+        services.AddScoped<IHolidayLookupContract, SecurityIncidentService>();
+        services.AddScoped<INightGuardLookupContract, SecurityIncidentService>();
         services.AddScoped<IReportingService, ReportingService>();
+        services.AddScoped<IUserLookupContract, ReportingService>();
 
         // Event Handlers
         services.AddScoped<IIntegrationEventHandler<EmployeeRegisteredIntegrationEvent>, EmployeeRegisteredEventHandler>();
@@ -151,7 +154,7 @@ public class Week2OccupancyStorageAndOtTests
         Assert.True(zoneConfig.IsSuccess);
         Assert.Single(zoneConfig.Value.Zones);
 
-        var baseDate = new DateTimeOffset(2026, 11, 3, 9, 0, 0, TimeSpan.Zero);
+        var baseDate = new DateTimeOffset(2026, 11, 3, 9, 0, 0, TimeSpan.FromHours(7));
 
         // [09:00:00] NV001 ngồi vào bàn -> Chuyển EMPTY -> PRESENT
         var sync1 = (await occupancyService.SyncOccupancyStateAsync(new OccupancyStateSyncRequest(
@@ -193,8 +196,8 @@ public class Week2OccupancyStorageAndOtTests
         Assert.Equal(1, syncTempAway.TransitionsCount);
         Assert.Equal(SeatStateMachine.StateTempAway, syncTempAway.Results[0].NewState);
 
-        // [12:25:00] Trong giờ nghỉ trưa (12:00 - 13:30), vắng 25 phút (1500s >= 900s) -> Lunchtime Mute giữ TEMP_AWAY!
-        var lunchTime = new DateTimeOffset(2026, 11, 3, 12, 25, 0, TimeSpan.Zero);
+        // [12:25:00] Trong giờ nghỉ trưa (12:00 - 13:30 giờ VN), vắng 25 phút (1500s >= 900s) -> Lunchtime Mute giữ TEMP_AWAY!
+        var lunchTime = new DateTimeOffset(2026, 11, 3, 12, 25, 0, TimeSpan.FromHours(7));
         var syncLunchMute = (await occupancyService.SyncOccupancyStateAsync(new OccupancyStateSyncRequest(
             "CAM_DESK_IT",
             lunchTime,
@@ -205,8 +208,8 @@ public class Week2OccupancyStorageAndOtTests
         Assert.True(syncLunchMute.Results[0].IsLunchMuted);
         Assert.False(syncLunchMute.Results[0].ProlongedAbsenceAlertTriggered);
 
-        // [14:00:00] Ngoài giờ nghỉ trưa, vắng 16 phút (960s >= 900s) -> Chuyển sang PROLONGED_AWAY & bắn Event sang Reporting!
-        var afternoonTime = new DateTimeOffset(2026, 11, 3, 14, 0, 0, TimeSpan.Zero);
+        // [14:00:00] Ngoài giờ nghỉ trưa (giờ VN), vắng 16 phút (960s >= 900s) -> Chuyển sang PROLONGED_AWAY & bắn Event sang Reporting!
+        var afternoonTime = new DateTimeOffset(2026, 11, 3, 14, 0, 0, TimeSpan.FromHours(7));
         var syncProlonged = (await occupancyService.SyncOccupancyStateAsync(new OccupancyStateSyncRequest(
             "CAM_DESK_IT",
             afternoonTime,

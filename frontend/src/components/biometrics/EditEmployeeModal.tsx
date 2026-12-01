@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from '../common/Icon';
 import type { Department, Employee, UpdateEmployeeInput } from '../../types/biometrics.types';
-import { updateEmployee } from '../../services/biometricsService';
+import { updateEmployee, uploadEmployeeAvatar } from '../../services/biometricsService';
 
 interface EditEmployeeModalProps {
   isOpen: boolean;
@@ -27,6 +27,8 @@ export function EditEmployeeModal({
   const [phone, setPhone] = useState<string>('');
   const [deptId, setDeptId] = useState<string>('');
   const [isActive, setIsActive] = useState<boolean>(true);
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
+  const [avatarPreviewUrl, setAvatarPreviewUrl] = useState<string | null>(null);
 
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -39,9 +41,19 @@ export function EditEmployeeModal({
       setPhone(employee.phoneNumber || '');
       setDeptId(employee.departmentId || '');
       setIsActive(employee.isActive);
+      setAvatarFile(null);
+      setAvatarPreviewUrl(employee.avatarPresignedUrl || null);
       setError(null);
     }
   }, [employee]);
+
+  useEffect(() => {
+    return () => {
+      if (avatarPreviewUrl && avatarPreviewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(avatarPreviewUrl);
+      }
+    };
+  }, [avatarPreviewUrl]);
 
   // Modal open/close sync
   useEffect(() => {
@@ -80,6 +92,9 @@ export function EditEmployeeModal({
       };
 
       await updateEmployee(token, employee.id, payload);
+      if (avatarFile) {
+        await uploadEmployeeAvatar(token, employee.id, avatarFile);
+      }
       onSuccess();
       onClose();
     } catch (err: unknown) {
@@ -121,6 +136,57 @@ export function EditEmployeeModal({
             <span>{error}</span>
           </div>
         )}
+
+        {/* Ảnh đại diện Cloudflare R2 */}
+        <div className="field">
+          <span style={{ fontWeight: 600, fontSize: '0.875rem', marginBottom: '6px', display: 'block' }}>
+            Ảnh đại diện (Lưu trên Cloudflare R2)
+          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <div
+              style={{
+                width: 54,
+                height: 54,
+                borderRadius: '50%',
+                overflow: 'hidden',
+                border: '1px solid var(--color-border)',
+                background: 'var(--color-surface-subtle, #f1f5f9)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              {avatarPreviewUrl ? (
+                <img
+                  src={avatarPreviewUrl}
+                  alt={employee.fullName}
+                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                />
+              ) : (
+                <span style={{ fontWeight: 700, color: 'var(--color-primary)' }}>
+                  {employee.fullName.charAt(0).toUpperCase()}
+                </span>
+              )}
+            </div>
+            <div style={{ flex: 1 }}>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) => {
+                  const file = e.target.files?.[0] || null;
+                  setAvatarFile(file);
+                  if (file) {
+                    setAvatarPreviewUrl(URL.createObjectURL(file));
+                  }
+                }}
+              />
+              <small className="muted" style={{ display: 'block', marginTop: '4px', fontSize: '0.75rem' }}>
+                Chọn ảnh mới để cập nhật ảnh đại diện trên Cloudflare R2.
+              </small>
+            </div>
+          </div>
+        </div>
 
         {/* Mã nhân viên (Readonly) */}
         <label className="field">
