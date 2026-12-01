@@ -271,7 +271,7 @@ export function MainLayout({ session, links, path, onLogout, children }: {
   const sidebarContent = (mobile = false) => <>
     <div className="shell-brand-row">
       <a href="#/dashboard" className="shell-brand" aria-label="Smart Office · Tổng quan" title="Smart Office · Tổng quan" onClick={() => drawer.current?.close()}>
-        <span className="shell-brand-mark"><Icon name="office" size={22} /></span>
+        <span className="shell-brand-mark"><img src="/app-icon.png" alt="" width={32} height={32} /></span>
         <span className="shell-brand-copy">Smart Office<small>AIoT WORKSPACE</small></span>
       </a>
       {mobile ? <button className="sidebar-toggle" onClick={() => drawer.current?.close()} aria-label="Đóng điều hướng"><Icon name="close" /></button>

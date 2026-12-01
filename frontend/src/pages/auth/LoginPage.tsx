@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import officeBackground from '../../assets/background.png'
+import loginOuterBg from '../../assets/login-outer-bg.jpg'
 import { authenticate } from '../../services/authService'
 import type { Session } from '../../types/auth.types'
 import './auth.css'
@@ -8,8 +8,8 @@ import './auth.css'
 export function LoginPage({ onLogin }: { onLogin: (session: Session) => void }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
-  const [rememberMe, setRememberMe] = useState(false)
   const [visible, setVisible] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const controller = useRef<AbortController | null>(null)
@@ -29,11 +29,6 @@ export function LoginPage({ onLogin }: { onLogin: (session: Session) => void }) 
     try {
       const session = await authenticate(loginName.trim(), loginPassword, request.signal)
       if (!request.signal.aborted) {
-        if (rememberMe) {
-          localStorage.setItem('smart_office_remember_user', loginName.trim())
-        } else {
-          localStorage.removeItem('smart_office_remember_user')
-        }
         onLogin(session)
       }
     } catch (cause) {
@@ -60,103 +55,47 @@ export function LoginPage({ onLogin }: { onLogin: (session: Session) => void }) 
   }
 
   return (
-    <main className="auth-screen">
-      {/* CỘT TRÁI: GIỚI THIỆU HỆ THỐNG VÀ CÔNG NGHỆ */}
-      <section
-        className="auth-story"
-        aria-label="Giới thiệu Smart Office AIoT"
-        style={{
-          backgroundImage: `linear-gradient(145deg, rgba(15, 23, 42, 0.88), rgba(18, 40, 68, 0.94)), url(${officeBackground})`,
-        }}
-      >
-        <div className="auth-brand">
-          <span className="auth-brand-symbol" aria-hidden="true">S</span>
-          <div>
-            <span className="auth-brand-title">Smart Office</span>
-            <span className="auth-brand-subtitle">AIoT · Quản trị văn phòng thông minh</span>
-          </div>
-        </div>
+    <main
+      className="auth-canvas"
+      style={{
+        backgroundImage: `linear-gradient(135deg, rgba(248, 250, 252, 0.35), rgba(226, 232, 240, 0.45)), url(${loginOuterBg})`,
+      }}
+    >
+      <div className="auth-shell">
+        <span className="auth-orb auth-orb-top" aria-hidden="true" />
+        <span className="auth-orb auth-orb-bottom" aria-hidden="true" />
 
-        <div className="auth-story-copy">
-          <div className="auth-kicker-pill">
-            <span className="auth-kicker-dot" />
-            NỀN TẢNG VẬN HÀNH THỜI GIAN THỰC
-          </div>
-          <h2>Một góc nhìn.<br />Toàn bộ văn phòng.</h2>
-          <p className="auth-story-desc">
-            Kết nối con người, không gian làm việc và dữ liệu cảm biến để vận hành văn phòng thông minh, tự động và bảo mật.
-          </p>
-
-          <div className="auth-feature-cards">
-            <div className="auth-feature-card">
-              <div className="auth-feature-icon biometrics">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M12 2a5 5 0 0 0-5 5v3a5 5 0 0 0 10 0V7a5 5 0 0 0-5-5z" />
-                  <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-                </svg>
-              </div>
-              <div className="auth-feature-text">
-                <strong>Chấm công sinh trắc học</strong>
-                <p>Nhận diện khuôn mặt thời gian thực, chống giả mạo Anti-spoofing.</p>
-              </div>
-            </div>
-
-            <div className="auth-feature-card">
-              <div className="auth-feature-icon occupancy">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <rect x="3" y="3" width="18" height="18" rx="2" />
-                  <path d="M3 9h18M9 21V9" />
-                </svg>
-              </div>
-              <div className="auth-feature-text">
-                <strong>Sơ đồ chỗ ngồi thông minh</strong>
-                <p>Định vị hiện diện và giám sát rời bàn với AI RT-DETR &amp; 4-State FSM.</p>
-              </div>
-            </div>
-
-            <div className="auth-feature-card">
-              <div className="auth-feature-icon security">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-                </svg>
-              </div>
-              <div className="auth-feature-text">
-                <strong>An ninh &amp; Trực đêm</strong>
-                <p>Cảnh báo đột nhập và phát hiện bất thường ngoài giờ làm việc.</p>
-              </div>
+        <section className="auth-welcome" aria-label="Giới thiệu Smart Office">
+          <div className="auth-brand">
+            <img src="/app-icon.png" alt="" width={48} height={48} className="auth-brand-icon" />
+            <div>
+              <span className="auth-brand-title">Smart Office</span>
+              <span className="auth-brand-subtitle">AIoT Workspace</span>
             </div>
           </div>
-        </div>
+          <div className="auth-welcome-copy">
+            <h2>Quản trị thông minh.<br />An toàn chủ động.</h2>
+            <p className="auth-welcome-headline">Nền tảng AIoT cho doanh nghiệp</p>
+            <p className="auth-welcome-desc">
+              Tự động hóa điểm danh qua camera, cập nhật sơ đồ chỗ ngồi trực tiếp và bảo vệ văn phòng ngoài giờ.
+            </p>
+          </div>
+        </section>
 
-        <div className="auth-story-footer">
-          <span>TIÊU CHUẨN XÁC THỰC BẢO MẬT · MA TRẬN RBAC 5 CẤP ĐỘ</span>
-        </div>
-      </section>
-
-      {/* CỘT PHẢI: FORM ĐĂNG NHẬP CHUYÊN NGHIỆP */}
-      <section className="auth-form-panel" aria-labelledby="login-title">
-        <div className="auth-card">
-          <div className="auth-form-heading">
-            <div className="auth-security-badge">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-              </svg>
-              <span>CỔNG ĐĂNG NHẬP AN TOÀN</span>
-            </div>
-            <h1 id="login-title">Đăng nhập hệ thống</h1>
+        <section className="auth-card" aria-labelledby="login-title">
+          <div className="auth-card-head">
+            <h1 id="login-title">Đăng nhập</h1>
             <p className="auth-form-subtitle">
-              Vui lòng nhập tên tài khoản và mật khẩu được cấp để truy cập vào không gian làm việc.
+              Nhập tài khoản được cấp để truy cập không gian làm việc.
             </p>
           </div>
 
-          <form className="auth-form" onSubmit={submit} aria-busy={busy}>
-            {/* Tên đăng nhập */}
+          <form className="auth-form" onSubmit={submit} aria-busy={busy} noValidate>
             <div className="auth-field">
-              <label htmlFor="login-username">Tên đăng nhập</label>
+              <label className="auth-sr-label" htmlFor="login-username">Tên đăng nhập</label>
               <div className="auth-input-wrapper">
                 <span className="auth-input-icon" aria-hidden="true">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
                     <circle cx="12" cy="7" r="4" />
                   </svg>
@@ -166,7 +105,7 @@ export function LoginPage({ onLogin }: { onLogin: (session: Session) => void }) 
                   name="username"
                   type="text"
                   autoComplete="username"
-                  placeholder="Nhập tên tài khoản..."
+                  placeholder="Tên đăng nhập"
                   required
                   value={username}
                   disabled={busy}
@@ -175,21 +114,11 @@ export function LoginPage({ onLogin }: { onLogin: (session: Session) => void }) 
               </div>
             </div>
 
-            {/* Mật khẩu */}
             <div className="auth-field">
-              <div className="auth-field-header">
-                <label htmlFor="login-password">Mật khẩu</label>
-                <button
-                  type="button"
-                  className="auth-link-btn"
-                  onClick={() => alert('Vui lòng liên hệ Bộ phận Kỹ thuật / Quản trị viên để đặt lại mật khẩu của bạn.')}
-                >
-                  Quên mật khẩu?
-                </button>
-              </div>
+              <label className="auth-sr-label" htmlFor="login-password">Mật khẩu</label>
               <div className="auth-input-wrapper">
                 <span className="auth-input-icon" aria-hidden="true">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                     <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
                     <path d="M7 11V7a5 5 0 0 1 10 0v4" />
                   </svg>
@@ -199,7 +128,7 @@ export function LoginPage({ onLogin }: { onLogin: (session: Session) => void }) 
                   name="password"
                   type={visible ? 'text' : 'password'}
                   autoComplete="current-password"
-                  placeholder="Nhập mật khẩu..."
+                  placeholder="Mật khẩu"
                   required
                   value={password}
                   disabled={busy}
@@ -209,16 +138,17 @@ export function LoginPage({ onLogin }: { onLogin: (session: Session) => void }) 
                   className="auth-toggle-password"
                   type="button"
                   aria-label={visible ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                  aria-pressed={visible}
+                  disabled={busy}
                   onClick={() => setVisible(v => !v)}
-                  tabIndex={-1}
                 >
                   {visible ? (
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
                       <line x1="1" y1="1" x2="23" y2="23" />
                     </svg>
                   ) : (
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
                       <circle cx="12" cy="12" r="3" />
                     </svg>
@@ -227,23 +157,27 @@ export function LoginPage({ onLogin }: { onLogin: (session: Session) => void }) 
               </div>
             </div>
 
-            {/* Tùy chọn nhớ phiên */}
-            <div className="auth-options">
-              <label className="auth-checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={rememberMe}
-                  disabled={busy}
-                  onChange={e => setRememberMe(e.target.checked)}
-                />
-                <span>Ghi nhớ phiên đăng nhập trên thiết bị này</span>
-              </label>
+            <div className="auth-options-row">
+              <button
+                type="button"
+                className="auth-link-btn"
+                aria-expanded={helpOpen}
+                aria-controls="password-reset-help"
+                onClick={() => setHelpOpen(open => !open)}
+              >
+                Quên mật khẩu?
+              </button>
             </div>
 
-            {/* Thông báo lỗi */}
+            {helpOpen && (
+              <p id="password-reset-help" className="auth-help-note" role="status">
+                Liên hệ Quản trị viên hệ thống hoặc bộ phận Kỹ thuật để được cấp lại mật khẩu truy cập.
+              </p>
+            )}
+
             {error && (
               <div className="auth-error-alert" role="alert" tabIndex={-1} ref={errorBox}>
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <circle cx="12" cy="12" r="10" />
                   <line x1="12" y1="8" x2="12" y2="12" />
                   <line x1="12" y1="16" x2="12.01" y2="16" />
@@ -252,33 +186,23 @@ export function LoginPage({ onLogin }: { onLogin: (session: Session) => void }) 
               </div>
             )}
 
-            {/* Nút bấm đăng nhập */}
             <button className="auth-submit-btn" type="submit" disabled={busy}>
               {busy ? (
                 <>
                   <span className="auth-spinner" aria-hidden="true" />
-                  <span>Đang xác thực bảo mật...</span>
+                  <span>Đang xác thực...</span>
                 </>
               ) : (
-                <>
-                  <span>Đăng nhập hệ thống</span>
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                    <line x1="5" y1="12" x2="19" y2="12" />
-                    <polyline points="12 5 19 12 12 19" />
-                  </svg>
-                </>
+                <span>Đăng nhập</span>
               )}
             </button>
-          </form>
 
-          {/* CHÂN FORM: THÔNG TIN HỖ TRỢ */}
-          <div className="auth-card-footer">
-            <p className="auth-footer-note">
-              © 2026 Smart Office AIoT. Truy cập được bảo vệ và mã hóa theo tiêu chuẩn an ninh thông tin.
+            <p className="auth-card-note">
+              Tài khoản được cấp bởi Quản trị viên · © 2026 Smart Office
             </p>
-          </div>
-        </div>
-      </section>
+          </form>
+        </section>
+      </div>
     </main>
   )
 }

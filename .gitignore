@@ -1,6 +1,7 @@
 # Ignored local plugin / external repos
 superpowers/
 .agents/
+.agent/
 
 # .NET / C# Build Artifacts
 **/[Bb]in/
@@ -45,3 +46,9 @@ Thumbs.db
 
 # Local harness run artifacts
 harness/runs/
+
+# Impeccable runtime artifacts
+.impeccable/shots/
+.impeccable/hook.cache.json
+.impeccable/hook.pending.json
+.impeccable/config.local.json

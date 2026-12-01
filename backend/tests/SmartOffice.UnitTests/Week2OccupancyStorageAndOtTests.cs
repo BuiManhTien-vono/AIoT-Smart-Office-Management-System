@@ -621,7 +621,7 @@ public class Week2OccupancyStorageAndOtTests
     public void SeatStateMachine_Only_Present_Seat_Leaving_Triggers_Prolonged_Away_Once()
     {
         var assignedEmpId = Guid.NewGuid();
-        var t0 = DateTimeOffset.UtcNow;
+        var t0 = new DateTimeOffset(2026, 11, 10, 9, 0, 0, TimeSpan.Zero);
 
         // 1. Nhân viên ngồi vào bàn -> PRESENT
         var ctxPresent = new SeatStateMachine.StateEvaluationContext(
