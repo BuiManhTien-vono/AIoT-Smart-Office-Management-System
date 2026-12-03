@@ -11,12 +11,14 @@ using SmartOffice.SharedKernel.Storage;
 namespace SmartOffice.Modules.Attendance.Application.Services;
 
 /// <summary>
-/// Dịch vụ xử lý nghiệp vụ của Module 2 (Attendance):
-/// - Dùng IEmployeeLookupContract (Phương thức 2) để hỏi thông tin nhân viên từ Module Biometrics.
-/// - Áp dụng bộ lọc chống trùng lặp 5 phút (Debounce 300s).
-/// - Tính toán trạng thái Đúng giờ (ON_TIME), Đi muộn (LATE), Về sớm (EARLY_LEAVE) và Chốt vắng mặt cuối ngày (ABSENT).
-/// - Tải và cấp Presigned URL (15 phút) cho ảnh chụp lúc chấm công (CheckinSnapshotKey) trên MinIO/S3.
-/// - Phát sự kiện AttendanceCheckedIntegrationEvent & AttendanceAbsentMarkedIntegrationEvent qua InMemoryEventBus (Phương thức 1).
+/// Dịch vụ xử lý nghiệp vụ cốt lõi của Module 2 (Attendance - Chấm công, Ca làm việc &amp; Nghỉ phép):
+/// - Quản lý Ca làm việc (<c>Shift</c>: giờ vào/ra, ân hạn đi muộn, khung giờ nghỉ trưa, ca mặc định).
+/// - Tiếp nhận chấm công tự động từ Kiosk AI (<see cref="ProcessCheckInOutAsync"/>): kiểm tra độ tin cậy &gt;= 70%,
+///   chống quét trùng 5 phút (Debounce 300s), tính đi muộn (LATE) / về sớm (EARLY_LEAVE) / đúng giờ (ON_TIME), có xét đơn nghỉ phép nửa buổi.
+/// - Quản lý điều chỉnh công thủ công, tạo công bù, hủy công (VOID_ERRONEOUS / REVOKE_PENALTY) kèm ghi vết kiểm toán Audit Log &amp; khóa dữ liệu tuần cũ.
+/// - Quản lý đơn nghỉ phép / công vụ và tự động dọn bản ghi chấm công bị trùng khung giờ nghỉ.
+/// - Chốt vắng mặt cuối ngày (ABSENT) và cung cấp 2 hợp đồng liên module (<see cref="IWorkScheduleLookupContract"/>, <see cref="ILeaveLookupContract"/>).
+/// - Phát các Integration Events (<c>AttendanceChecked</c>, <c>AttendanceLogAdjusted</c>, <c>AttendanceLogRemoved</c>, <c>AttendanceAbsentMarked</c>, <c>LeaveRequestCreated</c>) sang Reporting.
 /// </summary>
 public sealed class AttendanceService(
     AttendanceDbContext dbContext,
@@ -26,10 +28,16 @@ public sealed class AttendanceService(
     IInMemoryEventBus eventBus,
     IHolidayLookupContract? holidayLookup = null) : IAttendanceService, IWorkScheduleLookupContract, ILeaveLookupContract
 {
+    /// <summary>Cửa sổ chống quét trùng lặp tại cổng Kiosk (300 giây = 5 phút).</summary>
     public const int DebounceWindowSeconds = 300; // 5 phút
+
+    /// <summary>Ngưỡng độ tin cậy tối thiểu (70%) của mô hình nhận diện khuôn mặt để chấp nhận chấm công.</summary>
     public const float MinMatchConfidence = 0.70f;
+
+    /// <summary>Thời hạn hiệu lực (phút) của Presigned URL xem ảnh chụp lúc chấm công trên R2/MinIO.</summary>
     public const int DefaultPresignedExpiryMinutes = 15;
 
+    /// <summary>Danh sách các loại đơn nghỉ phép / công vụ hợp lệ trong hệ thống.</summary>
     public static readonly HashSet<string> AllowedLeaveTypes = new(StringComparer.OrdinalIgnoreCase)
     {
         "ANNUAL_LEAVE",
@@ -40,6 +48,7 @@ public sealed class AttendanceService(
         "SUDDENLY_ALLOWED_LEAVE"
     };
 
+    /// <summary>Các vai trò RBAC được phép điều chỉnh/tạo bù/hủy bản ghi chấm công và xem Audit Log.</summary>
     public static readonly HashSet<string> AllowedAdjustmentRoles = new(StringComparer.OrdinalIgnoreCase)
     {
         "ADMIN",
@@ -47,6 +56,7 @@ public sealed class AttendanceService(
         "DEPT_LEAD"
     };
 
+    /// <summary>Tập hợp các trạng thái chấm công hợp lệ khi ghi đè thủ công.</summary>
     public static readonly HashSet<string> AllowedAttendanceStatuses = new(StringComparer.OrdinalIgnoreCase)
     {
         "ON_TIME",
@@ -56,17 +66,25 @@ public sealed class AttendanceService(
         "REVOKED"
     };
 
+    /// <summary>
+    /// 2 chế độ hủy bản ghi chấm công:
+    /// - <c>VOID_ERRONEOUS</c>: Xóa hẳn bản ghi chấm nhầm (vẫn lưu vết trong Audit Log).
+    /// - <c>REVOKE_PENALTY</c>: Giữ bản ghi + ảnh đối chứng nhưng chuyển trạng thái sang REVOKED (trừ công kỷ luật).
+    /// </summary>
     public static readonly HashSet<string> AllowedCancelModes = new(StringComparer.OrdinalIgnoreCase)
     {
         "VOID_ERRONEOUS",
         "REVOKE_PENALTY"
     };
 
-    /// <summary>Tạo mới ca làm việc (hỗ trợ cấu hình giờ nghỉ trưa hoặc bỏ trống nếu không nghỉ trưa).</summary>
+    /// <summary>
+    /// Tạo mới một ca làm việc (hỗ trợ cấu hình giờ nghỉ trưa hoặc để null nếu ca làm liên tục không nghỉ trưa).
+    /// </summary>
     public async Task<Result<ShiftResponse>> CreateShiftAsync(
         CreateShiftRequest request,
         CancellationToken ct = default)
     {
+        // Bước 1: Chuẩn hóa mã ca về chữ hoa và kiểm tra không bị trùng trong DB
         var code = request.ShiftCode.Trim().ToUpperInvariant();
         if (await dbContext.Shifts.AnyAsync(s => s.ShiftCode == code, ct))
         {
@@ -74,6 +92,7 @@ public sealed class AttendanceService(
                 new Error("SHIFT_CODE_EXISTS", $"Mã ca làm việc '{code}' đã tồn tại."));
         }
 
+        // Bước 2: Khởi tạo entity Shift và lưu xuống DB
         var shift = new Shift
         {
             ShiftCode = code,
@@ -102,12 +121,16 @@ public sealed class AttendanceService(
     }
 
 
-    /// <summary>Cập nhật thông tin ca làm việc và trạng thái ca mặc định.</summary>
+    /// <summary>
+    /// Cập nhật thông tin ca làm việc. Nếu đặt ca này là ca mặc định (<c>IsDefault = true</c>),
+    /// hệ thống tự động tắt cờ mặc định ở các ca khác để đảm bảo luôn chỉ có 1 ca mặc định toàn công ty.
+    /// </summary>
     public async Task<Result<ShiftResponse>> UpdateShiftAsync(
         Guid shiftId,
         CreateShiftRequest request,
         CancellationToken ct = default)
     {
+        // Bước 1: Tìm ca cần sửa và kiểm tra trùng mã ca với các ca khác
         var shift = await dbContext.Shifts.FirstOrDefaultAsync(s => s.Id == shiftId, ct);
         if (shift is null)
         {
@@ -122,6 +145,7 @@ public sealed class AttendanceService(
                 new Error("SHIFT_CODE_EXISTS", $"Mã ca làm việc '{code}' đã tồn tại."));
         }
 
+        // Bước 2: Nếu ca này được chọn làm mặc định -> bỏ cờ IsDefault của các ca mặc định trước đó
         if (request.IsDefault)
         {
             var otherDefaults = await dbContext.Shifts
@@ -133,6 +157,7 @@ public sealed class AttendanceService(
             }
         }
 
+        // Bước 3: Ghi đè các trường cấu hình và lưu xuống DB
         shift.ShiftCode = code;
         shift.ShiftName = request.ShiftName.Trim();
         shift.StartTime = request.StartTime;
@@ -157,9 +182,13 @@ public sealed class AttendanceService(
     }
 
 
-    /// <summary>Xóa ca làm việc (chặn xóa nếu đang là ca mặc định).</summary>
+    /// <summary>
+    /// Xóa một ca làm việc sau khi kiểm tra 2 điều kiện an toàn: không phải ca mặc định toàn công ty
+    /// và chưa từng có bản ghi chấm công nào tham chiếu đến ca này.
+    /// </summary>
     public async Task<Result> DeleteShiftAsync(Guid shiftId, CancellationToken ct = default)
     {
+        // Bước 1: Kiểm tra ca tồn tại
         var shift = await dbContext.Shifts.FirstOrDefaultAsync(s => s.Id == shiftId, ct);
         if (shift is null)
         {
@@ -167,12 +196,14 @@ public sealed class AttendanceService(
                 new Error("SHIFT_NOT_FOUND", "Không tìm thấy ca làm việc cần xóa."));
         }
 
+        // Bước 2: Chặn xóa ca mặc định (bảo vệ luồng chấm công khi nhân viên chưa gán ca riêng)
         if (shift.IsDefault)
         {
             return Result.Failure(
                 new Error("SHIFT_IS_DEFAULT", "Không thể xóa ca mặc định toàn công ty. Hãy đặt ca khác làm mặc định trước."));
         }
 
+        // Bước 3: Chặn xóa ca đã có lịch sử chấm công gắn vào (bảo toàn toàn vẹn dữ liệu lịch sử)
         var hasLogs = await dbContext.AttendanceLogs.AnyAsync(l => l.ShiftId == shiftId, ct);
         if (hasLogs)
         {
@@ -186,7 +217,9 @@ public sealed class AttendanceService(
         return Result.Success();
     }
 
-    /// <summary>Lấy danh sách toàn bộ ca làm việc trong hệ thống.</summary>
+    /// <summary>
+    /// Lấy danh sách toàn bộ ca làm việc trong hệ thống, sắp xếp tăng dần theo giờ bắt đầu (<c>StartTime</c>).
+    /// </summary>
     public async Task<IReadOnlyList<ShiftResponse>> GetShiftsAsync(CancellationToken ct = default)
     {
         return await dbContext.Shifts
@@ -204,20 +237,27 @@ public sealed class AttendanceService(
             .ToListAsync(ct);
     }
 
-    /// <summary>Xử lý chấm công vào/ra từ Kiosk AI (chống trùng lặp 5 phút, tính đi muộn/về sớm theo ca & giờ VN).</summary>
+    /// <summary>
+    /// Hàm lõi xử lý chấm công vào/ra từ Kiosk AI:
+    /// (1) Kiểm tra độ tin cậy >= 70% và trạng thái hoạt động của nhân viên ->
+    /// (2) Xác định ca làm việc &amp; giờ làm thực tế (đã co giãn theo đơn nghỉ phép nửa buổi nếu có) ->
+    /// (3) Chặn chấm công nếu nhân viên đang trong khung giờ nghỉ phép hoặc ngày công đã bị REVOKED ->
+    /// (4) Lượt đầu tiên trong ngày: tạo log Check-in (tính ON_TIME / LATE) và phát Event ->
+    /// (5) Các lượt sau: lọc chống quét trùng 5 phút (Debounce 300s), nếu quá 5 phút thì cập nhật giờ Check-out (tính EARLY_LEAVE) và phát Event.
+    /// </summary>
     public async Task<Result<AttendanceRecordResponse>> ProcessCheckInOutAsync(
         CheckAttendanceRequest request,
         CancellationToken ct = default)
     {
-        // 1. Kiểm tra độ tin cậy nhận diện (FR-ATT-02: >= 0.70)
+        // Bước 1: Kiểm tra độ tin cậy nhận diện khuôn mặt (FR-ATT-02: phải >= 0.70 mới cho phép chấm công)
         if (request.MatchConfidence < MinMatchConfidence)
         {
             return Result.Failure<AttendanceRecordResponse>(
                 new Error("LOW_CONFIDENCE", $"Độ tin cậy nhận diện ({request.MatchConfidence:P0}) thấp hơn ngưỡng cho phép (70%)."));
         }
 
-        // 2. PHƯƠNG THỨC GIAO TIẾP 2 (Contract Interface):
-        // Hỏi thông tin nhân viên qua IEmployeeLookupContract mà không cần biết BiometricsDbContext
+        // Bước 2 (PHƯƠNG THỨC GIAO TIẾP 2 - Contract Interface):
+        // Tra cứu thông tin nhân viên qua IEmployeeLookupContract mà không cần phụ thuộc trực tiếp vào BiometricsDbContext
         var employee = await employeeLookup.GetByIdAsync(request.EmployeeId, ct);
         if (employee is null || !employee.IsActive)
         {
@@ -225,7 +265,7 @@ public sealed class AttendanceService(
                 new Error("EMPLOYEE_INACTIVE_OR_NOT_FOUND", "Nhân viên không tồn tại hoặc đã ngừng làm việc."));
         }
 
-        // 3. Lấy ca làm việc của nhân viên (hoặc ca mặc định)
+        // Bước 3: Xác định ca làm việc (ưu tiên DefaultShiftId của nhân viên; nếu không có thì lấy ca mặc định công ty)
         Shift? shift = null;
         if (employee.DefaultShiftId.HasValue)
         {
@@ -239,6 +279,7 @@ public sealed class AttendanceService(
                 new Error("SHIFT_NOT_CONFIGURED", "Hệ thống chưa được cấu hình ca làm việc."));
         }
 
+        // Bước 4: Xác định mốc thời gian chấm công (ưu tiên TimestampUtc nếu có truyền từ test/offline; mặc định dùng giờ VN GMT+7)
         DateTimeOffset nowUtc;
         TimeOnly currentTimeOfDay;
         DateOnly workDate;
@@ -252,13 +293,14 @@ public sealed class AttendanceService(
         }
         else
         {
-            // Runtime thực tế (Webcam / AI Gate Camera): Lấy theo múi giờ chuẩn Việt Nam (GMT+7)
+            // Runtime thực tế (Webcam / AI Gate Camera): Lấy ngày & giờ theo múi giờ chuẩn Việt Nam (UTC+7)
             var nowVn = VietnamDateTime.Now;
             nowUtc = DateTimeOffset.UtcNow;
             currentTimeOfDay = TimeOnly.FromDateTime(nowVn.DateTime);
             workDate = DateOnly.FromDateTime(nowVn.DateTime);
         }
 
+        // Bước 5: Chặn chấm công nếu thời điểm hiện tại rơi vào đơn nghỉ phép đã duyệt (không tính loại OFFICIAL_DUTY đi công tác)
         var activeLeave = await FindActiveLeaveAtAsync(
             employee.EmployeeId,
             workDate,
@@ -272,6 +314,7 @@ public sealed class AttendanceService(
                 new Error("EMPLOYEE_ON_LEAVE", "Nhân viên đang trong thời gian nghỉ phép"));
         }
 
+        // Bước 6: Kiểm tra nhân viên đã có bản ghi chấm công trong ngày workDate chưa; chặn ghi đè nếu ngày công đã bị REVOKED kỷ luật
         var existingLog = await dbContext.AttendanceLogs
             .FirstOrDefaultAsync(x => x.EmployeeId == employee.EmployeeId && x.WorkDate == workDate, ct);
 
@@ -281,15 +324,17 @@ public sealed class AttendanceService(
                 new Error("ATTENDANCE_REVOKED", "Ngày công của nhân viên đã bị hủy/trừ công kỷ luật, không thể ghi đè tự động bằng camera."));
         }
 
+        // Bước 7: Tính khung giờ làm việc hiệu lực (nếu nhân viên nghỉ phép buổi sáng hoặc buổi chiều thì thu hẹp giờ vào/ra tương ứng)
         var (effectiveStartTime, effectiveEndTime) = await ResolveEffectiveShiftWindowAsync(
             employee.EmployeeId,
             workDate,
             shift,
             ct);
 
-        // 4. Trường hợp Lượt chấm công đầu tiên trong ngày (Check-in vào ca - FR-ATT-04)
+        // Bước 8: Trường hợp lượt chấm công ĐẦU TIÊN trong ngày (Check-in vào ca - FR-ATT-04)
         if (existingLog is null)
         {
+            // Cộng thêm phút ân hạn (GraceMinutes) vào giờ bắt đầu ca; vượt quá mốc này bị tính là LATE
             var latestAllowedTime = effectiveStartTime.AddMinutes(shift.GraceMinutes);
             var isLate = currentTimeOfDay > latestAllowedTime;
             var lateMinutes = isLate
@@ -317,7 +362,7 @@ public sealed class AttendanceService(
             await dbContext.SaveChangesAsync(ct);
 
             // PHƯƠNG THỨC GIAO TIẾP 1 (In-Memory Event Bus):
-            // Phát sự kiện chấm công thành công để Module Reporting tự động cập nhật thống kê phòng ban
+            // Phát sự kiện chấm công thành công (IsFirstCheckInOfDay = true) để Module Reporting cập nhật thống kê phòng ban
             await eventBus.PublishAsync(new AttendanceCheckedIntegrationEvent(
                 Guid.NewGuid(),
                 nowUtc,
@@ -341,7 +386,7 @@ public sealed class AttendanceService(
                 employee.DepartmentId));
         }
 
-        // 5. Kiểm tra bộ lọc chống trùng lặp 5 phút (FR-ATT-03: Debounce 300 giây)
+        // Bước 9: Đã có log hôm nay -> Kiểm tra bộ lọc chống quét trùng lặp 5 phút (FR-ATT-03: Debounce 300 giây)
         if (existingLog.LastSeenTime.HasValue)
         {
             var elapsedSeconds = (nowUtc - existingLog.LastSeenTime.Value).TotalSeconds;
@@ -357,7 +402,7 @@ public sealed class AttendanceService(
             }
         }
 
-        // 6. Cập nhật Giờ ra về (Check-out cuối ngày - FR-ATT-05)
+        // Bước 10: Qua cửa sổ 5 phút -> Cập nhật Giờ ra về (Check-out - FR-ATT-05) và tính phút về sớm nếu ra trước effectiveEndTime
         existingLog.CheckOutTime = nowUtc;
         existingLog.LastSeenTime = nowUtc;
 
@@ -371,6 +416,7 @@ public sealed class AttendanceService(
         }
         else
         {
+            // Nếu lần quét mới đã qua giờ tan ca -> xóa lỗi về sớm trước đó và khôi phục về LATE hoặc ON_TIME
             existingLog.EarlyLeaveMinutes = 0;
             if (existingLog.Status == "EARLY_LEAVE")
             {
@@ -380,7 +426,7 @@ public sealed class AttendanceService(
 
         await dbContext.SaveChangesAsync(ct);
 
-        // Phát sự kiện tích hợp khi nhân viên check-out ra ca để đồng bộ thời gian thực
+        // Phát sự kiện Check-out (IsFirstCheckInOfDay = false) để giao diện và các module liên quan cập nhật thời gian thực
         await eventBus.PublishAsync(new AttendanceCheckedIntegrationEvent(
             Guid.NewGuid(),
             nowUtc,
@@ -402,13 +448,17 @@ public sealed class AttendanceService(
             employee.DepartmentId));
     }
 
-    /// <summary>Lấy nhật ký chấm công theo ngày (có thể lọc theo phòng ban).</summary>
+    /// <summary>
+    /// Lấy danh sách nhật ký chấm công theo 1 ngày cụ thể (<paramref name="workDate"/>, mặc định hôm nay theo giờ VN)
+    /// hoặc theo khoảng thời gian [<paramref name="fromDate"/>, <paramref name="toDate"/>], kèm cache tra cứu thông tin nhân viên.
+    /// </summary>
     public async Task<IReadOnlyList<AttendanceRecordResponse>> GetDailyAttendanceLogsAsync(
         DateOnly? workDate = null,
         DateOnly? fromDate = null,
         DateOnly? toDate = null,
         CancellationToken ct = default)
     {
+        // Bước 1: Xây dựng truy vấn theo khoảng ngày (tự hoán đổi nếu end < start) hoặc theo 1 ngày đơn lẻ
         IQueryable<AttendanceLog> query = dbContext.AttendanceLogs;
 
         if (fromDate.HasValue || toDate.HasValue)
@@ -435,6 +485,7 @@ public sealed class AttendanceService(
 
         var logs = await query.ToListAsync(ct);
 
+        // Bước 2: Dùng employeeCache trong phạm vi request để tránh gọi lặp IEmployeeLookupContract cho cùng một nhân viên
         var employeeCache = new Dictionary<Guid, EmployeeContractDto?>();
         var responses = new List<AttendanceRecordResponse>(logs.Count);
         foreach (var log in logs)
@@ -459,13 +510,18 @@ public sealed class AttendanceService(
         return responses;
     }
 
-    /// <summary>Điều chỉnh thủ công bản ghi chấm công của nhân viên và ghi nhận Audit Log.</summary>
+    /// <summary>
+    /// Điều chỉnh thủ công một bản ghi chấm công hiện có (giờ vào/ra, ca làm việc hoặc ghi đè trạng thái).
+    /// Kiểm tra phân quyền RBAC + khóa dữ liệu tuần cũ, tính lại số phút đi muộn/về sớm,
+    /// ghi đầy đủ vết kiểm toán trước/sau vào <c>AttendanceAdjustmentAudits</c> và phát Event đồng bộ lại Reporting.
+    /// </summary>
     public async Task<Result<AttendanceRecordResponse>> AdjustAttendanceLogAsync(
         Guid attendanceLogId,
         AdjustAttendanceRequest request,
         ActorContext actor,
         CancellationToken ct = default)
     {
+        // Bước 1: Tìm bản ghi chấm công và thông tin nhân viên tương ứng
         var log = await dbContext.AttendanceLogs.FirstOrDefaultAsync(x => x.Id == attendanceLogId, ct);
         if (log is null)
         {
@@ -480,12 +536,14 @@ public sealed class AttendanceService(
                 new Error("EMPLOYEE_NOT_FOUND", "Không tìm thấy hồ sơ nhân viên tương ứng với bản ghi chấm công."));
         }
 
+        // Bước 2: Kiểm tra phân quyền (ADMIN/HR/DEPT_LEAD đúng phòng ban) và quy tắc khóa dữ liệu tuần cũ
         var authError = ValidateAdjustmentAuthorization(actor, employee.DepartmentId, log.WorkDate);
         if (authError is not null)
         {
             return Result.Failure<AttendanceRecordResponse>(authError);
         }
 
+        // Bước 3: Bắt buộc nhập lý do điều chỉnh >= 5 ký tự để đảm bảo tính minh bạch khi kiểm toán
         var trimmedReason = (request.Reason ?? string.Empty).Trim();
         if (trimmedReason.Length < 5)
         {
@@ -493,6 +551,7 @@ public sealed class AttendanceService(
                 new Error("INVALID_REASON", "Vui lòng nhập lý do điều chỉnh công tối thiểu 5 ký tự."));
         }
 
+        // Bước 4: Xác định ca làm việc áp dụng và đánh giá lại trạng thái / phút đi muộn / phút về sớm
         var shift = await ResolveShiftAsync(request.ShiftId ?? log.ShiftId, employee.DefaultShiftId, ct);
         if (shift is null)
         {
@@ -517,6 +576,7 @@ public sealed class AttendanceService(
             return Result.Failure<AttendanceRecordResponse>(evaluated.Error);
         }
 
+        // Bước 5: Lưu lại giá trị cũ (trước khi sửa) để ghi vào bảng Audit và tính chênh lệch cho Reporting
         var eval = evaluated.Value;
         var previousStatus = log.Status;
         var previousCheckIn = log.CheckInTime;
@@ -525,6 +585,7 @@ public sealed class AttendanceService(
         var previousEarlyLeaveMinutes = log.EarlyLeaveMinutes;
         var nowUtc = DateTimeOffset.UtcNow;
 
+        // Bước 6: Cập nhật bản ghi chấm công và đánh dấu đã chỉnh sửa thủ công (IsManuallyAdjusted = true)
         log.ShiftId = shift.Id;
         log.CheckInTime = eval.CheckInTimeUtc;
         log.CheckOutTime = eval.CheckOutTimeUtc;
@@ -543,6 +604,7 @@ public sealed class AttendanceService(
             ? "REVOKE_PENALTY"
             : "ADJUST";
 
+        // Bước 7: Ghi bản ghi vết kiểm toán (Audit Log) lưu toàn bộ trạng thái trước/sau và người thao tác
         dbContext.AttendanceAdjustmentAudits.Add(new AttendanceAdjustmentAudit
         {
             AttendanceLogId = log.Id,
@@ -575,6 +637,7 @@ public sealed class AttendanceService(
 
         await dbContext.SaveChangesAsync(ct);
 
+        // Bước 8: Phát sự kiện điều chỉnh công để Module Reporting cộng/trừ lại số liệu tổng hợp phòng ban
         await eventBus.PublishAsync(new AttendanceLogAdjustedIntegrationEvent(
             Guid.NewGuid(),
             nowUtc,
@@ -600,12 +663,16 @@ public sealed class AttendanceService(
             employee.DepartmentId));
     }
 
-    /// <summary>Tạo bản ghi chấm công thủ công khi nhân viên quên chấm công hoặc Kiosk gặp sự cố.</summary>
+    /// <summary>
+    /// Tạo mới thủ công một bản ghi chấm công bù khi nhân viên quên chấm công hoặc Kiosk gặp sự cố.
+    /// Chặn tạo trùng nếu ngày đó nhân viên đã có bản ghi, ghi vết kiểm toán <c>MANUAL_CREATE</c> và đồng bộ sang Reporting.
+    /// </summary>
     public async Task<Result<AttendanceRecordResponse>> CreateManualAttendanceLogAsync(
         ManualAttendanceRequest request,
         ActorContext actor,
         CancellationToken ct = default)
     {
+        // Bước 1: Xác minh nhân viên, quyền điều chỉnh của actor và lý do bổ sung công (>= 5 ký tự)
         var employee = await employeeLookup.GetByIdAsync(request.EmployeeId, ct);
         if (employee is null)
         {
@@ -626,6 +693,7 @@ public sealed class AttendanceService(
                 new Error("INVALID_REASON", "Vui lòng nhập lý do bổ sung công tối thiểu 5 ký tự."));
         }
 
+        // Bước 2: Chặn tạo trùng nếu ngày WorkDate nhân viên đã có bản ghi chấm công (bắt buộc dùng Adjust thay thế)
         var existingLog = await dbContext.AttendanceLogs
             .FirstOrDefaultAsync(x => x.EmployeeId == employee.EmployeeId && x.WorkDate == request.WorkDate, ct);
         if (existingLog is not null)
@@ -634,6 +702,7 @@ public sealed class AttendanceService(
                 new Error("ATTENDANCE_LOG_EXISTS", $"Nhân viên {employee.EmployeeCode} đã có bản ghi chấm công ngày {request.WorkDate:dd/MM/yyyy}. Vui lòng dùng chức năng chỉnh sửa bản ghi hiện có."));
         }
 
+        // Bước 3: Xác định ca làm việc và đánh giá trạng thái công từ giờ vào/ra được nhập
         var shift = await ResolveShiftAsync(request.ShiftId, employee.DefaultShiftId, ct);
         if (shift is null)
         {
@@ -658,6 +727,7 @@ public sealed class AttendanceService(
             return Result.Failure<AttendanceRecordResponse>(evaluated.Error);
         }
 
+        // Bước 4: Tạo entity AttendanceLog mới (MatchConfidence = 0 vì tạo thủ công, không qua AI) và ghi Audit Log
         var eval = evaluated.Value;
         var nowUtc = DateTimeOffset.UtcNow;
         var actorName = string.IsNullOrWhiteSpace(actor.FullName) ? actor.Username : actor.FullName;
@@ -718,6 +788,7 @@ public sealed class AttendanceService(
 
         await dbContext.SaveChangesAsync(ct);
 
+        // Bước 5: Phát sự kiện MANUAL_CREATE (PreviousStatus = null) để Reporting cộng thêm số liệu ngày công mới
         await eventBus.PublishAsync(new AttendanceLogAdjustedIntegrationEvent(
             Guid.NewGuid(),
             nowUtc,
@@ -743,13 +814,18 @@ public sealed class AttendanceService(
             employee.DepartmentId));
     }
 
-    /// <summary>Hủy/xóa bản ghi chấm công sai lệch và hoàn tác thống kê sang module Reporting.</summary>
+    /// <summary>
+    /// Hủy bản ghi chấm công theo 2 chế độ nghiệp vụ rõ ràng:
+    /// - <c>VOID_ERRONEOUS</c>: Xóa hẳn bản ghi chấm nhầm khỏi <c>AttendanceLogs</c>, lưu vết kiểm toán và bắn <see cref="AttendanceLogRemovedIntegrationEvent"/> để hoàn tác số liệu Reporting.
+    /// - <c>REVOKE_PENALTY</c>: Giữ nguyên bản ghi, giờ và ảnh đối chứng nhưng chuyển sang trạng thái <c>REVOKED</c> (trừ công kỷ luật) và bắn <see cref="AttendanceLogAdjustedIntegrationEvent"/>.
+    /// </summary>
     public async Task<Result<CancelAttendanceResponse>> CancelAttendanceLogAsync(
         Guid attendanceLogId,
         CancelAttendanceRequest request,
         ActorContext actor,
         CancellationToken ct = default)
     {
+        // Bước 1: Kiểm tra tồn tại bản ghi, nhân viên, phân quyền và tính hợp lệ của chế độ hủy + lý do
         var log = await dbContext.AttendanceLogs.FirstOrDefaultAsync(x => x.Id == attendanceLogId, ct);
         if (log is null)
         {
@@ -784,6 +860,7 @@ public sealed class AttendanceService(
                 new Error("INVALID_REASON", "Vui lòng nhập lý do hủy công tối thiểu 5 ký tự."));
         }
 
+        // Lưu snapshot các trường cũ trước khi xóa/sửa để đưa vào Audit Log và Integration Event
         var nowUtc = DateTimeOffset.UtcNow;
         var actorName = string.IsNullOrWhiteSpace(actor.FullName) ? actor.Username : actor.FullName;
         var previousStatus = log.Status;
@@ -793,6 +870,7 @@ public sealed class AttendanceService(
         var previousCheckOut = log.CheckOutTime;
         var previousSnapshotKey = log.CheckinSnapshotKey;
 
+        // Chế độ 1: VOID_ERRONEOUS — Gỡ bỏ hoàn toàn bản ghi bị ghi nhầm (ví dụ nhận diện nhầm), chỉ giữ vết trong Audit Log
         if (cancelMode == "VOID_ERRONEOUS")
         {
             dbContext.AttendanceAdjustmentAudits.Add(new AttendanceAdjustmentAudit
@@ -939,7 +1017,10 @@ public sealed class AttendanceService(
             updatedRecord));
     }
 
-    /// <summary>Lấy lịch sử kiểm toán (Audit Log) các lần chỉnh sửa/hủy chấm công.</summary>
+    /// <summary>
+    /// Lấy lịch sử kiểm toán (Audit Log, tối đa 500 bản ghi mới nhất) các thao tác điều chỉnh / tạo bù / hủy công.
+    /// Tự động cô lập dữ liệu theo phòng ban đối với vai trò <c>DEPT_LEAD</c>.
+    /// </summary>
     public async Task<Result<IReadOnlyList<AttendanceAdjustmentAuditResponse>>> GetAttendanceAuditsAsync(
         ActorContext actor,
         Guid? employeeId = null,
@@ -947,6 +1028,7 @@ public sealed class AttendanceService(
         DateOnly? toDate = null,
         CancellationToken ct = default)
     {
+        // Bước 1: Kiểm tra vai trò RBAC hợp lệ (chỉ ADMIN, HR, DEPT_LEAD)
         if (!AllowedAdjustmentRoles.Contains(actor.Role))
         {
             return Result.Failure<IReadOnlyList<AttendanceAdjustmentAuditResponse>>(
@@ -955,6 +1037,7 @@ public sealed class AttendanceService(
 
         IQueryable<AttendanceAdjustmentAudit> query = dbContext.AttendanceAdjustmentAudits;
 
+        // Bước 2: Cô lập phòng ban đối với Trưởng bộ phận (DEPT_LEAD chỉ xem audit của nhân sự phòng mình)
         if (string.Equals(actor.Role, "DEPT_LEAD", StringComparison.OrdinalIgnoreCase))
         {
             if (!actor.DepartmentId.HasValue)
@@ -967,6 +1050,7 @@ public sealed class AttendanceService(
             query = query.Where(a => a.DepartmentId == deptId);
         }
 
+        // Bước 3: Áp dụng bộ lọc tùy chọn theo nhân viên và khoảng ngày công
         if (employeeId.HasValue)
         {
             query = query.Where(a => a.EmployeeId == employeeId.Value);
@@ -984,6 +1068,7 @@ public sealed class AttendanceService(
             query = query.Where(a => a.WorkDate >= start && a.WorkDate <= end);
         }
 
+        // Bước 4: Lấy tối đa 500 bản ghi mới nhất và projection trực tiếp sang DTO
         var items = await query
             .OrderByDescending(a => a.CreatedAt)
             .Take(500)
@@ -1019,24 +1104,38 @@ public sealed class AttendanceService(
         return Result.Success<IReadOnlyList<AttendanceAdjustmentAuditResponse>>(items);
     }
 
+    /// <summary>
+    /// Tính ngày Thứ Hai đầu tuần hiện tại chứa <paramref name="today"/> (phục vụ kiểm tra khóa dữ liệu công từ tuần trước trở về trước).
+    /// </summary>
     public static DateOnly GetStartOfCurrentWeek(DateOnly today)
     {
+        // Sunday = 0 (lùi 6 ngày về Thứ 2), Monday = 1..Saturday = 6 (lùi dayOfWeek - 1 ngày)
         var dayOfWeek = (int)today.DayOfWeek;
         var daysFromMonday = dayOfWeek == 0 ? 6 : dayOfWeek - 1;
         return today.AddDays(-daysFromMonday);
     }
 
+    /// <summary>
+    /// Kiểm tra quyền điều chỉnh/bổ sung/hủy bản ghi chấm công theo 4 quy tắc bảo mật nghiệp vụ:
+    /// (1) Vai trò phải thuộc ADMIN, HR hoặc DEPT_LEAD;
+    /// (2) DEPT_LEAD chỉ được sửa cho nhân sự cùng phòng ban;
+    /// (3) Không cho phép sửa/bổ sung công của ngày trong tương lai;
+    /// (4) Dữ liệu trước Thứ Hai tuần hiện tại bị khóa lịch sử — chỉ ADMIN mới có quyền can thiệp.
+    /// Trả về <c>null</c> nếu hợp lệ, hoặc <see cref="Error"/> nếu vi phạm.
+    /// </summary>
     public static Error? ValidateAdjustmentAuthorization(
         ActorContext actor,
         Guid targetDepartmentId,
         DateOnly workDate,
         DateOnly? referenceToday = null)
     {
+        // Quy tắc 1: Chặn các vai trò không có thẩm quyền (ví dụ SECURITY)
         if (!AllowedAdjustmentRoles.Contains(actor.Role))
         {
             return new Error("FORBIDDEN_ROLE", "Chỉ ADMIN, HR hoặc Trưởng bộ phận (DEPT_LEAD) mới có quyền điều chỉnh/hủy công.");
         }
 
+        // Quy tắc 2: Cô lập phòng ban đối với Trưởng bộ phận
         if (string.Equals(actor.Role, "DEPT_LEAD", StringComparison.OrdinalIgnoreCase))
         {
             if (!actor.DepartmentId.HasValue || actor.DepartmentId.Value != targetDepartmentId)
@@ -1045,12 +1144,14 @@ public sealed class AttendanceService(
             }
         }
 
+        // Quy tắc 3: Không cho phép chỉnh sửa/bổ sung công của ngày tương lai
         var today = referenceToday ?? VietnamDateTime.Today;
         if (workDate > today)
         {
             return new Error("INVALID_WORK_DATE", "Không thể chỉnh sửa hoặc bổ sung công cho ngày trong tương lai.");
         }
 
+        // Quy tắc 4: Khóa dữ liệu lịch sử trước Thứ Hai tuần hiện tại (chỉ ADMIN được phép mở khóa)
         var currentWeekStart = GetStartOfCurrentWeek(today);
         if (workDate < currentWeekStart && !string.Equals(actor.Role, "ADMIN", StringComparison.OrdinalIgnoreCase))
         {
@@ -1062,6 +1163,10 @@ public sealed class AttendanceService(
         return null;
     }
 
+    /// <summary>
+    /// Hàm hỗ trợ nội bộ: chọn ca làm việc theo thứ tự ưu tiên:
+    /// (1) Ca chỉ định tường minh (<paramref name="requestedShiftId"/>) -> (2) Ca mặc định của nhân viên -> (3) Ca mặc định toàn công ty.
+    /// </summary>
     private async Task<Shift?> ResolveShiftAsync(Guid? requestedShiftId, Guid? defaultShiftId, CancellationToken ct)
     {
         Shift? shift = null;
@@ -1078,12 +1183,18 @@ public sealed class AttendanceService(
         return shift ?? await dbContext.Shifts.OrderByDescending(s => s.IsDefault).FirstOrDefaultAsync(ct);
     }
 
+    /// <summary>
+    /// Hàm hỗ trợ nội bộ: tính khung giờ làm việc thực tế (<c>EffectiveStartTime</c>, <c>EffectiveEndTime</c>) của nhân viên trong ngày <paramref name="workDate"/>
+    /// sau khi trừ các đơn nghỉ phép đã duyệt trùng đầu ca (ví dụ xin nghỉ buổi sáng -> giờ vào ca đẩy sang chiều)
+    /// hoặc trùng cuối ca (ví dụ xin nghỉ buổi chiều -> giờ tan ca kéo sớm về trưa).
+    /// </summary>
     private async Task<(TimeOnly EffectiveStartTime, TimeOnly EffectiveEndTime)> ResolveEffectiveShiftWindowAsync(
         Guid employeeId,
         DateOnly workDate,
         Shift shift,
         CancellationToken ct)
     {
+        // Lấy tất cả đơn nghỉ phép đã APPROVED bao phủ ngày workDate
         var approvedLeavesToday = await dbContext.LeaveRequests
             .Where(l => l.EmployeeId == employeeId &&
                         l.ApprovalStatus == "APPROVED" &&
@@ -1094,6 +1205,7 @@ public sealed class AttendanceService(
         var effectiveStartTime = shift.StartTime;
         var effectiveEndTime = shift.EndTime;
 
+        // Vòng 1: Nếu có đơn nghỉ bao phủ mốc bắt đầu ca -> tịnh tiến effectiveStartTime về cuối khung nghỉ
         foreach (var lv in approvedLeavesToday.OrderBy(x => x.StartDate).ThenBy(x => x.StartTime))
         {
             var dayStart = lv.StartDate < workDate ? TimeOnly.MinValue : lv.StartTime;
@@ -1104,6 +1216,7 @@ public sealed class AttendanceService(
             }
         }
 
+        // Vòng 2: Nếu có đơn nghỉ bao phủ mốc kết thúc ca -> kéo lùi effectiveEndTime về đầu khung nghỉ
         foreach (var lv in approvedLeavesToday.OrderByDescending(x => x.EndDate).ThenByDescending(x => x.EndTime))
         {
             var dayStart = lv.StartDate < workDate ? TimeOnly.MinValue : lv.StartTime;
@@ -1117,6 +1230,7 @@ public sealed class AttendanceService(
         return (effectiveStartTime, effectiveEndTime);
     }
 
+    /// <summary>Record nội bộ đóng gói kết quả tính toán lại giờ vào/ra, trạng thái và phút đi muộn/về sớm khi chỉnh sửa thủ công.</summary>
     private sealed record EvaluatedAttendance(
         DateTimeOffset? CheckInTimeUtc,
         DateTimeOffset? CheckOutTimeUtc,
@@ -1124,6 +1238,10 @@ public sealed class AttendanceService(
         int LateMinutes,
         int EarlyLeaveMinutes);
 
+    /// <summary>
+    /// Hàm hỗ trợ nội bộ: kiểm tra tính hợp lệ và tính toán lại trạng thái công (<c>ON_TIME</c>/<c>LATE</c>/<c>EARLY_LEAVE</c>/<c>ABSENT</c>/<c>REVOKED</c>)
+    /// khi HR/Admin chỉnh sửa hoặc tạo công bù; hỗ trợ cả chế độ tính tự động theo giờ vào/ra lẫn chế độ ghi đè trạng thái (<paramref name="isStatusOverridden"/>).
+    /// </summary>
     private async Task<Result<EvaluatedAttendance>> EvaluateAdjustedAttendanceAsync(
         Guid employeeId,
         DateOnly workDate,
@@ -1136,6 +1254,7 @@ public sealed class AttendanceService(
         int? overrideEarlyLeaveMinutes,
         CancellationToken ct)
     {
+        // Bước 1: Chuẩn hóa giờ vào/ra sang UTC và chặn trường hợp Check-out <= Check-in
         var checkInUtc = checkInTime?.ToUniversalTime();
         var checkOutUtc = checkOutTime?.ToUniversalTime();
 
@@ -1145,6 +1264,7 @@ public sealed class AttendanceService(
                 new Error("INVALID_TIME_RANGE", "Giờ ra (Check-out) phải lớn hơn giờ vào (Check-in)."));
         }
 
+        // Bước 2: Lấy khung giờ ca hiệu lực (đã xét đơn nghỉ phép nửa buổi nếu có)
         var (effectiveStartTime, effectiveEndTime) = await ResolveEffectiveShiftWindowAsync(
             employeeId,
             workDate,
@@ -1155,8 +1275,10 @@ public sealed class AttendanceService(
         int computedLateMinutes = 0;
         int computedEarlyLeaveMinutes = 0;
 
+        // Bước 3: Tính trạng thái & phút vi phạm tự động từ giờ vào/ra (theo múi giờ Việt Nam)
         if (!checkInUtc.HasValue)
         {
+            // Có Check-out nhưng thiếu Check-in và không ghi đè trạng thái -> báo lỗi nhập liệu
             if (checkOutUtc.HasValue && !isStatusOverridden)
             {
                 return Result.Failure<EvaluatedAttendance>(
@@ -1189,6 +1311,7 @@ public sealed class AttendanceService(
             }
         }
 
+        // Bước 4: Nếu người dùng không bật chế độ ghi đè trạng thái -> trả về kết quả tính tự động
         if (!isStatusOverridden)
         {
             return Result.Success(new EvaluatedAttendance(
@@ -1199,6 +1322,7 @@ public sealed class AttendanceService(
                 computedEarlyLeaveMinutes));
         }
 
+        // Bước 5: Chế độ ghi đè trạng thái (Override) -> kiểm tra hợp lệ và chuẩn hóa phút vi phạm theo từng trạng thái
         var normalizedOverride = (overrideStatus ?? string.Empty).Trim().ToUpperInvariant();
         if (!AllowedAttendanceStatuses.Contains(normalizedOverride))
         {
@@ -1208,11 +1332,13 @@ public sealed class AttendanceService(
 
         if (normalizedOverride == "ABSENT")
         {
+            // Ép sang ABSENT thì xóa giờ vào/ra và reset phút muộn/về sớm về 0
             return Result.Success(new EvaluatedAttendance(null, null, "ABSENT", 0, 0));
         }
 
         if (normalizedOverride == "REVOKED")
         {
+            // Ép sang REVOKED giữ nguyên giờ vào/ra đối chứng nhưng đặt phút vi phạm = 0
             return Result.Success(new EvaluatedAttendance(checkInUtc, checkOutUtc, "REVOKED", 0, 0));
         }
 
@@ -1234,6 +1360,9 @@ public sealed class AttendanceService(
             Math.Max(0, overrideEarlyLeaveMinutes ?? computedEarlyLeaveMinutes)));
     }
 
+    /// <summary>
+    /// Hàm hỗ trợ nội bộ: chuẩn hóa tên màn hình nguồn gọi thao tác điều chỉnh công (chữ hoa, tối đa 50 ký tự) để lưu vào Audit Log.
+    /// </summary>
     private static string? NormalizeSourceScreen(string? sourceScreen)
     {
         if (string.IsNullOrWhiteSpace(sourceScreen))
@@ -1245,13 +1374,17 @@ public sealed class AttendanceService(
         return trimmed.Length > 50 ? trimmed[..50] : trimmed;
     }
 
-    /// <summary>Tải ảnh chụp bằng chứng lúc chấm công lên Object Storage (R2/MinIO).</summary>
+    /// <summary>
+    /// Tải ảnh chụp bằng chứng lúc chấm công tại Kiosk lên Object Storage (R2/MinIO),
+    /// gắn khóa lưu trữ (<c>CheckinSnapshotKey</c>) vào bản ghi <c>AttendanceLog</c> và trả về Presigned URL.
+    /// </summary>
     public async Task<Result<AttendanceSnapshotUploadResponse>> UploadAttendanceSnapshotAsync(
         Guid attendanceLogId,
         Stream fileStream,
         string contentType,
         CancellationToken ct = default)
     {
+        // Bước 1: Kiểm tra bản ghi chấm công tồn tại
         var log = await dbContext.AttendanceLogs.FirstOrDefaultAsync(x => x.Id == attendanceLogId, ct);
         if (log is null)
         {
@@ -1259,9 +1392,11 @@ public sealed class AttendanceService(
                 new Error("ATTENDANCE_LOG_NOT_FOUND", "Không tìm thấy bản ghi chấm công để đính kèm ảnh chụp."));
         }
 
+        // Bước 2: Đẩy ảnh lên Object Storage theo đường dẫn phân thư mục theo ngày công
         var objectKey = $"attendance_snapshots/{log.WorkDate:yyyy-MM-dd}/{log.EmployeeCode.ToLowerInvariant()}_{log.Id:N}.jpg";
         var savedKey = await objectStorage.UploadFileAsync(objectKey, fileStream, contentType, ct);
 
+        // Bước 3: Lưu objectKey vào DB và ký Presigned URL 15 phút
         log.CheckinSnapshotKey = savedKey;
         await dbContext.SaveChangesAsync(ct);
 
@@ -1275,22 +1410,28 @@ public sealed class AttendanceService(
             DefaultPresignedExpiryMinutes));
     }
 
-    /// <summary>Tạo đơn nghỉ phép / công vụ / nghỉ đột xuất cho nhân viên.</summary>
+    /// <summary>
+    /// Tạo mới đơn nghỉ phép / công vụ / nghỉ đột xuất (mặc định được duyệt APPROVED ngay do HR/Quản lý tạo).
+    /// Tự động dọn các bản ghi chấm công bị trùng khung giờ nghỉ, lưu DB rồi phát đồng thời sự kiện tạo đơn &amp; gỡ công sang Reporting.
+    /// </summary>
     public async Task<Result<LeaveRequestResponse>> CreateLeaveRequestAsync(
         CreateLeaveRequestDto request,
         CancellationToken ct = default)
     {
+        // Bước 1: Kiểm tra hợp lệ ngày/giờ, loại nghỉ, chống trùng với đơn nghỉ cũ và tạo entity LeaveRequest
         var prepared = await PrepareLeaveEntityAsync(request, excludeLeaveId: null, ct);
         if (prepared.IsFailure)
         {
             return Result.Failure<LeaveRequestResponse>(prepared.Error);
         }
 
+        // Bước 2: Thêm đơn nghỉ phép và tự động dọn/xóa các log chấm công (ABSENT/Check-in/Check-out) nằm trong khoảng nghỉ
         var (leave, employee) = prepared.Value;
         dbContext.LeaveRequests.Add(leave);
         var removedEvents = await CleanupOverlappingAttendanceLogsAsync(leave, employee, ct);
         await dbContext.SaveChangesAsync(ct);
 
+        // Bước 3: Phát Integration Event tạo đơn nghỉ phép và các sự kiện gỡ log chấm công (nếu có) sau khi commit DB
         await PublishLeaveCreatedEventAsync(leave, employee, ct);
         foreach (var removedEvt in removedEvents)
         {
@@ -1300,7 +1441,9 @@ public sealed class AttendanceService(
         return Result.Success(MapLeaveResponse(leave, employee.EmployeeCode, employee.FullName));
     }
 
-    /// <summary>Hủy đơn nghỉ phép đã tạo.</summary>
+    /// <summary>
+    /// Hủy một đơn nghỉ phép đang còn hiệu lực (chuyển <c>ApprovalStatus</c> sang <c>CANCELLED</c>).
+    /// </summary>
     public async Task<Result<LeaveRequestResponse>> CancelLeaveRequestAsync(
         Guid leaveRequestId,
         CancellationToken ct = default)
@@ -1312,6 +1455,7 @@ public sealed class AttendanceService(
                 new Error("LEAVE_NOT_FOUND", "Không tìm thấy đơn xin nghỉ phép cần hủy."));
         }
 
+        // Chặn hủy lặp nếu đơn đã bị CANCELLED hoặc REJECTED trước đó
         if (leave.ApprovalStatus is "CANCELLED" or "REJECTED")
         {
             return Result.Failure<LeaveRequestResponse>(
@@ -1325,12 +1469,17 @@ public sealed class AttendanceService(
         return Result.Success(MapLeaveResponse(leave, emp?.EmployeeCode, emp?.FullName));
     }
 
-    /// <summary>Thay thế/cập nhật nội dung đơn nghỉ phép hiện có.</summary>
+    /// <summary>
+    /// Thay thế/điều chỉnh đơn nghỉ phép hiện có theo mẫu bất biến (Immutable Replacement):
+    /// chuyển đơn cũ sang <c>CANCELLED</c>, tạo đơn mới thay thế (bỏ qua đơn cũ khi kiểm tra trùng giờ),
+    /// dọn log chấm công bị trùng với đơn mới và phát sự kiện đồng bộ.
+    /// </summary>
     public async Task<Result<LeaveRequestResponse>> ReplaceLeaveRequestAsync(
         Guid leaveRequestId,
         CreateLeaveRequestDto request,
         CancellationToken ct = default)
     {
+        // Bước 1: Tìm đơn cũ và xác minh đơn cũ chưa bị đóng (CANCELLED/REJECTED)
         var existingLeave = await dbContext.LeaveRequests.FirstOrDefaultAsync(l => l.Id == leaveRequestId, ct);
         if (existingLeave is null)
         {
@@ -1344,6 +1493,7 @@ public sealed class AttendanceService(
                 new Error("LEAVE_CANNOT_BE_REPLACED", $"Đơn nghỉ phép đang ở trạng thái '{existingLeave.ApprovalStatus}', không thể thay thế."));
         }
 
+        // Bước 2: Đảm bảo đơn thay thế thuộc đúng cùng nhân viên của đơn cũ
         var normalizedRequest = request.EmployeeId == Guid.Empty
             ? request with { EmployeeId = existingLeave.EmployeeId }
             : request;
@@ -1354,18 +1504,21 @@ public sealed class AttendanceService(
                 new Error("EMPLOYEE_MISMATCH", "Không thể thay thế đơn nghỉ phép cho một nhân viên khác."));
         }
 
+        // Bước 3: Kiểm tra hợp lệ đơn mới (truyền excludeLeaveId = leaveRequestId để không tự báo trùng với chính đơn cũ)
         var prepared = await PrepareLeaveEntityAsync(normalizedRequest, excludeLeaveId: leaveRequestId, ct);
         if (prepared.IsFailure)
         {
             return Result.Failure<LeaveRequestResponse>(prepared.Error);
         }
 
+        // Bước 4: Đánh dấu đơn cũ CANCELLED, thêm đơn mới, dọn log chấm công trùng lặp và commit trong cùng 1 transaction
         var (newLeave, employee) = prepared.Value;
         existingLeave.ApprovalStatus = "CANCELLED";
         dbContext.LeaveRequests.Add(newLeave);
         var removedEvents = await CleanupOverlappingAttendanceLogsAsync(newLeave, employee, ct);
         await dbContext.SaveChangesAsync(ct);
 
+        // Bước 5: Phát Integration Events sau khi lưu DB thành công
         await PublishLeaveCreatedEventAsync(newLeave, employee, ct);
         foreach (var removedEvt in removedEvents)
         {
@@ -1375,12 +1528,21 @@ public sealed class AttendanceService(
         return Result.Success(MapLeaveResponse(newLeave, employee.EmployeeCode, employee.FullName));
     }
 
+    /// <summary>
+    /// Hàm hỗ trợ nội bộ: tự động dọn các bản ghi chấm công bị chồng lấn khi tạo đơn nghỉ phép mới (trừ loại <c>OFFICIAL_DUTY</c> đi công tác):
+    /// - Nếu ngày đó bị đánh dấu <c>ABSENT</c> (không có Check-in) -> xóa bỏ bản ghi ABSENT.
+    /// - Nếu giờ Check-in nằm trong khoảng nghỉ phép -> xóa bỏ bản ghi chấm công đó.
+    /// - Nếu chỉ có giờ Check-out rơi vào khoảng nghỉ phép (nghỉ buổi chiều) -> xóa Check-out và gỡ lỗi về sớm.
+    /// Trả về danh sách sự kiện <see cref="AttendanceLogRemovedIntegrationEvent"/> để phát sau khi <c>SaveChangesAsync</c>.
+    /// </summary>
     private async Task<List<AttendanceLogRemovedIntegrationEvent>> CleanupOverlappingAttendanceLogsAsync(
         LeaveRequest leave,
         EmployeeContractDto employee,
         CancellationToken ct)
     {
         var removedEvents = new List<AttendanceLogRemovedIntegrationEvent>();
+
+        // Đơn đi công tác (OFFICIAL_DUTY) vẫn cho phép giữ dữ liệu chấm công bình thường -> không dọn
         if (string.Equals(leave.LeaveType, "OFFICIAL_DUTY", StringComparison.OrdinalIgnoreCase))
         {
             return removedEvents;
@@ -1397,6 +1559,7 @@ public sealed class AttendanceService(
 
         foreach (var log in logs)
         {
+            // Trường hợp 1: Bản ghi ABSENT tự động chốt cuối ngày -> xóa vì nhân viên thực tế có phép
             if (log.Status == "ABSENT" && !log.CheckInTime.HasValue)
             {
                 dbContext.AttendanceLogs.Remove(log);
@@ -1415,6 +1578,7 @@ public sealed class AttendanceService(
                 continue;
             }
 
+            // Trường hợp 2: Giờ Check-in (giờ VN) rơi gọn vào khoảng nghỉ phép -> gỡ bản ghi chấm công
             if (log.CheckInTime.HasValue)
             {
                 var checkInLocal = VietnamDateTime.ToVietnamDateOnly(log.CheckInTime.Value)
@@ -1439,6 +1603,7 @@ public sealed class AttendanceService(
                 }
             }
 
+            // Trường hợp 3: Chỉ có giờ Check-out rơi vào khoảng nghỉ (ví dụ nghỉ chiều) -> xóa Check-out & bỏ cờ EARLY_LEAVE
             if (log.CheckOutTime.HasValue)
             {
                 var checkOutLocal = VietnamDateTime.ToVietnamDateOnly(log.CheckOutTime.Value)
@@ -1460,11 +1625,17 @@ public sealed class AttendanceService(
         return removedEvents;
     }
 
+    /// <summary>
+    /// Hàm hỗ trợ nội bộ: xác thực và dựng entity <see cref="LeaveRequest"/> trước khi lưu (dùng chung cho Tạo mới và Thay thế đơn):
+    /// kiểm tra ngày bắt đầu/kết thúc, loại nghỉ phép, nhân viên hoạt động, lấy giờ mặc định theo ca,
+    /// kiểm tra không trùng khung giờ liên tục với các đơn khác và tự động xác định hưởng lương (<c>IsPaid</c>).
+    /// </summary>
     private async Task<Result<(LeaveRequest Leave, EmployeeContractDto Employee)>> PrepareLeaveEntityAsync(
         CreateLeaveRequestDto request,
         Guid? excludeLeaveId,
         CancellationToken ct)
     {
+        // Bước 1: Kiểm tra ngày kết thúc không nhỏ hơn ngày bắt đầu và loại nghỉ phép thuộc danh sách AllowedLeaveTypes
         if (request.EndDate < request.StartDate)
         {
             return Result.Failure<(LeaveRequest, EmployeeContractDto)>(
@@ -1481,6 +1652,7 @@ public sealed class AttendanceService(
                 new Error("INVALID_LEAVE_TYPE", $"Loại nghỉ phép '{request.LeaveType}' không hợp lệ."));
         }
 
+        // Bước 2: Xác minh nhân viên tồn tại và đang hoạt động
         var employee = await employeeLookup.GetByIdAsync(request.EmployeeId, ct);
         if (employee is null || !employee.IsActive)
         {
@@ -1488,7 +1660,7 @@ public sealed class AttendanceService(
                 new Error("EMPLOYEE_NOT_FOUND", "Không tìm thấy hồ sơ nhân viên hoặc nhân viên đã ngừng làm việc."));
         }
 
-        // Lấy ca làm việc của nhân viên (hoặc ca mặc định) để gán giá trị default cho StartTime và EndTime
+        // Bước 3: Lấy ca làm việc của nhân viên (hoặc ca mặc định) để gán giờ bắt đầu/kết thúc mặc định khi nghỉ cả ngày
         Shift? shift = null;
         if (employee.DefaultShiftId.HasValue)
         {
@@ -1506,7 +1678,7 @@ public sealed class AttendanceService(
                 new Error("INVALID_TIME_RANGE", "Giờ kết thúc phải lớn hơn giờ bắt đầu khi đăng ký trong cùng một ngày."));
         }
 
-        // Kiểm tra trùng lặp khoảng thời gian liên tục (StartDate+StartTime .. EndDate+EndTime) với các đơn còn hiệu lực
+        // Bước 4: Kiểm tra chồng lấn khoảng thời gian liên tục [StartDate+StartTime, EndDate+EndTime] với các đơn còn hiệu lực
         var overlapQuery = dbContext.LeaveRequests
             .Where(l => l.EmployeeId == request.EmployeeId &&
                         l.ApprovalStatus != "REJECTED" &&
@@ -1537,6 +1709,7 @@ public sealed class AttendanceService(
                     $"Nhân viên đã có đơn nghỉ phép trùng khung giờ ({overlappingLeave.StartDate:dd/MM/yyyy} - {overlappingLeave.EndDate:dd/MM/yyyy}, {overlappingLeave.StartTime:HH\\:mm} - {overlappingLeave.EndTime:HH\\:mm}). Vui lòng hủy hoặc điều chỉnh đơn cũ."));
         }
 
+        // Bước 5: Quy định hưởng lương mặc định theo loại nghỉ phép (Công tác = có lương; Nghỉ không lương/đột xuất = không lương)
         bool isPaid = normalizedLeaveType switch
         {
             "OFFICIAL_DUTY" => true,
@@ -1561,6 +1734,7 @@ public sealed class AttendanceService(
         return Result.Success((leave, employee));
     }
 
+    /// <summary>Hàm hỗ trợ nội bộ: phát sự kiện <see cref="LeaveRequestCreatedIntegrationEvent"/> sang Event Bus sau khi lưu đơn nghỉ phép.</summary>
     private Task PublishLeaveCreatedEventAsync(
         LeaveRequest leave,
         EmployeeContractDto employee,
@@ -1582,6 +1756,7 @@ public sealed class AttendanceService(
             leave.ApprovalStatus), ct);
     }
 
+    /// <summary>Hàm hỗ trợ nội bộ: ánh xạ entity <see cref="LeaveRequest"/> sang DTO <see cref="LeaveRequestResponse"/>.</summary>
     private static LeaveRequestResponse MapLeaveResponse(
         LeaveRequest leave,
         string? employeeCode,
@@ -1600,7 +1775,10 @@ public sealed class AttendanceService(
             employeeCode,
             employeeName);
 
-    /// <summary>Lấy danh sách đơn nghỉ phép/công vụ (lọc theo nhân viên hoặc phòng ban).</summary>
+    /// <summary>
+    /// Lấy danh sách đơn nghỉ phép / công vụ (hỗ trợ lọc tùy chọn các đơn có hiệu lực trong ngày <paramref name="date"/>),
+    /// sắp xếp ngày mới nhất lên đầu và bổ sung mã/họ tên nhân viên.
+    /// </summary>
     public async Task<IReadOnlyList<LeaveRequestResponse>> GetLeaveRequestsAsync(
         DateOnly? date = null,
         CancellationToken ct = default)
@@ -1639,7 +1817,10 @@ public sealed class AttendanceService(
         return responses;
     }
 
-    /// <summary>Kiểm tra tại thời điểm chỉ định nhân viên có đơn nghỉ phép/công vụ được duyệt hay không (ILeaveLookupContract).</summary>
+    /// <summary>
+    /// Thực thi hợp đồng <see cref="ILeaveLookupContract"/>: kiểm tra tại thời điểm <paramref name="checkTimeUtc"/> (quy đổi sang giờ VN)
+    /// nhân viên có đơn nghỉ phép hoặc công vụ (<c>OFFICIAL_DUTY</c>) đã duyệt hay không (được module Occupancy gọi để miễn trừ cảnh báo rời chỗ).
+    /// </summary>
     public async Task<LeaveLookupResultDto> CheckApprovedLeaveAsync(
         Guid employeeId,
         DateTimeOffset checkTimeUtc,
@@ -1681,6 +1862,10 @@ public sealed class AttendanceService(
             EndTime: null);
     }
 
+    /// <summary>
+    /// Hàm hỗ trợ nội bộ: tìm đơn nghỉ phép <c>APPROVED</c> đang bao phủ đúng thời điểm (<paramref name="targetDate"/>, <paramref name="targetTime"/>).
+    /// Ưu tiên đơn hưởng lương (<c>IsPaid = true</c>) và đơn tạo mới nhất; có cờ <paramref name="includeOfficialDuty"/> để loại trừ đơn công tác khi chặn chấm công.
+    /// </summary>
     private async Task<LeaveRequest?> FindActiveLeaveAtAsync(
         Guid employeeId,
         DateOnly targetDate,
@@ -1712,14 +1897,15 @@ public sealed class AttendanceService(
     }
 
     /// <summary>
-    /// Tiến trình tự động chốt vắng mặt cuối ngày (FR-ATT-06 / US-ATT-03):
-    /// Đối chiếu toàn bộ nhân sự đang hoạt động với danh sách đã check-in và đơn nghỉ phép APPROVED.
+    /// Tiến trình chốt vắng mặt cuối ngày (FR-ATT-06 / US-ATT-03):
+    /// Đối chiếu toàn bộ nhân sự đang hoạt động với danh sách đã có log chấm công trong ngày và danh sách có đơn nghỉ phép APPROVED.
+    /// Nhân viên không thuộc cả 2 nhóm trên sẽ bị tạo bản ghi <c>ABSENT</c> và phát <see cref="AttendanceAbsentMarkedIntegrationEvent"/> sang Reporting.
     /// </summary>
-    /// <summary>Chốt vắng mặt cuối ngày (ABSENT) cho các nhân viên không chấm công và không có đơn nghỉ phép.</summary>
     public async Task<Result<DailyAbsentProcessResponse>> MarkDailyAbsentEmployeesAsync(
         DateOnly? workDate = null,
         CancellationToken ct = default)
     {
+        // Bước 1: Xác định ngày chốt (mặc định hôm nay theo giờ VN) và kiểm tra hệ thống đã có ca mặc định
         var targetDate = workDate ?? VietnamDateTime.Today;
         var defaultShift = await dbContext.Shifts
             .OrderByDescending(s => s.IsDefault)
@@ -1731,6 +1917,7 @@ public sealed class AttendanceService(
                 new Error("SHIFT_NOT_CONFIGURED", "Hệ thống chưa cấu hình ca làm việc để chốt vắng mặt."));
         }
 
+        // Bước 2: Tải 3 tập dữ liệu: toàn bộ nhân viên đang hoạt động, tập ID đã có log hôm nay, tập ID có đơn nghỉ phép hôm nay
         var activeEmployees = await employeeLookup.GetAllActiveAsync(ct);
         var existingLogEmpIds = (await dbContext.AttendanceLogs
             .Where(x => x.WorkDate == targetDate)
@@ -1748,6 +1935,7 @@ public sealed class AttendanceService(
         var pendingAbsentEvents = new List<AttendanceAbsentMarkedIntegrationEvent>();
         int onLeaveCount = 0;
 
+        // Bước 3: Duyệt từng nhân viên hoạt động -> bỏ qua nếu đã có công hoặc có đơn nghỉ phép; còn lại tạo bản ghi ABSENT
         foreach (var emp in activeEmployees)
         {
             if (existingLogEmpIds.Contains(emp.EmployeeId))
@@ -1786,6 +1974,7 @@ public sealed class AttendanceService(
                 targetDate));
         }
 
+        // Bước 4: Lưu toàn bộ bản ghi ABSENT vào DB trước rồi mới phát hàng loạt sự kiện sang Reporting
         if (pendingAbsentEvents.Count > 0)
         {
             await dbContext.SaveChangesAsync(ct);
@@ -1805,6 +1994,10 @@ public sealed class AttendanceService(
             absentCodes));
     }
 
+    /// <summary>
+    /// Hàm hỗ trợ nội bộ: ánh xạ entity <see cref="AttendanceLog"/> sang DTO <see cref="AttendanceRecordResponse"/>
+    /// và ký Presigned URL 15 phút cho ảnh chụp lúc chấm công (<c>CheckinSnapshotKey</c>) nếu có.
+    /// </summary>
     private async Task<AttendanceRecordResponse> MapAttendanceRecordResponseAsync(
         AttendanceLog log,
         string fullName,
@@ -1847,7 +2040,10 @@ public sealed class AttendanceService(
             departmentId);
     }
 
-    /// <summary>Kiểm tra nhân viên đã chấm công trong ngày làm việc hay chưa (IWorkScheduleLookupContract).</summary>
+    /// <summary>
+    /// Thực thi hợp đồng <see cref="IWorkScheduleLookupContract"/>: kiểm tra nhân viên đã có lượt chấm công hợp lệ
+    /// (không phải ABSENT hay REVOKED) trong ngày <paramref name="workDate"/> hoặc ngày hôm trước (hỗ trợ ca qua đêm) hay chưa.
+    /// </summary>
     public async Task<bool> HasEmployeeCheckedInTodayAsync(
         Guid employeeId,
         DateOnly workDate,
@@ -1862,13 +2058,20 @@ public sealed class AttendanceService(
                            x.Status != "REVOKED", ct);
     }
 
-    /// <summary>Kiểm tra nhân viên hiện diện có hợp lệ theo ca hành chính, ngày lễ, cuối tuần hay đơn OT được duyệt.</summary>
+    /// <summary>
+    /// Thực thi hợp đồng <see cref="IWorkScheduleLookupContract"/>: đánh giá tính hợp lệ khi nhân viên hiện diện tại văn phòng ở thời điểm <paramref name="presenceTimeUtc"/>.
+    /// Hợp lệ (<c>IsAuthorizedToWork = true</c>) nếu thuộc 1 trong 3 trường hợp:
+    /// (1) Đang trong ca hành chính (không phải cuối tuần và không phải ngày lễ);
+    /// (2) Đang trong thời gian ân hạn sau tan ca (mặc định 20 phút);
+    /// (3) Có đơn làm thêm giờ (OT) đã được phê duyệt khớp thời điểm hiện tại.
+    /// </summary>
     public async Task<WorkScheduleValidationResult> ValidateEmployeePresenceTimeAsync(
         Guid employeeId,
         DateTimeOffset presenceTimeUtc,
         int gracePeriodMinutes = 20,
         CancellationToken ct = default)
     {
+        // Bước 1: Kiểm tra nhân viên tồn tại và đang hoạt động
         var employee = await employeeLookup.GetByIdAsync(employeeId, ct);
         if (employee is null || !employee.IsActive)
         {
@@ -1886,6 +2089,7 @@ public sealed class AttendanceService(
                 SummaryMessage: "Nhân viên không tồn tại hoặc đã ngừng làm việc.");
         }
 
+        // Bước 2: Lấy ca làm việc của nhân viên (hoặc ca mặc định công ty)
         Shift? shift = null;
         if (employee.DefaultShiftId.HasValue)
         {
@@ -1893,7 +2097,7 @@ public sealed class AttendanceService(
         }
         shift ??= await dbContext.Shifts.OrderByDescending(s => s.IsDefault).FirstOrDefaultAsync(ct);
 
-        // Quy đổi thời điểm hiện diện về múi giờ Việt Nam (UTC+7) để đối chiếu ca & ngày lễ
+        // Bước 3: Quy đổi thời điểm hiện diện sang múi giờ Việt Nam (UTC+7) và kiểm tra cuối tuần / ngày lễ
         var localTime = presenceTimeUtc.ToOffset(TimeSpan.FromHours(7));
         var currentTime = TimeOnly.FromDateTime(localTime.DateTime);
         var workDate = DateOnly.FromDateTime(localTime.DateTime);
@@ -1902,10 +2106,10 @@ public sealed class AttendanceService(
         // Hỏi Module Security (qua IHolidayLookupContract) xem workDate có phải ngày lễ/nghỉ công ty không
         var isHoliday = holidayLookup is not null && await holidayLookup.IsHolidayAsync(workDate, ct);
 
-        // 1. Kiểm tra ca làm thêm ngoài giờ (OT) đã được phê duyệt (APPROVED)
+        // Bước 4: Kiểm tra đơn làm thêm ngoài giờ (OT) đã được phê duyệt (APPROVED) qua IOvertimeLookupContract
         var otCheck = await overtimeLookup.CheckApprovedOvertimeAsync(employeeId, presenceTimeUtc, ct);
 
-        // 2. Kiểm tra ca làm việc hành chính chuẩn (cuối tuần và ngày lễ không tính là ca hành chính)
+        // Bước 5: Kiểm tra khung ca hành chính chuẩn + thời gian ân hạn (cuối tuần và ngày lễ không tính là ca hành chính)
         bool isWithinShift = false;
         bool isWithinGrace = false;
         string shiftName = shift?.ShiftName ?? "Ca hành chính mặc định";
@@ -1929,7 +2133,7 @@ public sealed class AttendanceService(
             }
         }
 
-        // Hợp lệ làm việc nếu đang trong ca, trong thời gian ân hạn, hoặc có đơn OT đã duyệt
+        // Bước 6: Tổng hợp kết luận và tạo câu thông báo giải thích chi tiết lý do hợp lệ / vi phạm
         bool isAuthorized = isWithinShift || isWithinGrace || otCheck.HasApprovedOvertime;
 
         string summary;
@@ -1972,11 +2176,15 @@ public sealed class AttendanceService(
             SummaryMessage: summary);
     }
 
-    /// <summary>Lấy khung giờ nghỉ trưa theo ca làm việc của nhân viên (IWorkScheduleLookupContract).</summary>
+    /// <summary>
+    /// Thực thi hợp đồng <see cref="IWorkScheduleLookupContract"/>: trả về khung giờ nghỉ trưa (<c>LunchStart</c>, <c>LunchEnd</c>)
+    /// theo ca làm việc của nhân viên (hoặc ca mặc định toàn công ty) để module Occupancy áp dụng cơ chế Lunchtime Mute.
+    /// </summary>
     public async Task<(bool HasShift, TimeOnly? LunchStart, TimeOnly? LunchEnd)> GetEmployeeLunchWindowAsync(
         Guid? employeeId,
         CancellationToken ct = default)
     {
+        // Ưu tiên lấy ca riêng của nhân viên (AsNoTracking để tối ưu hiệu năng đọc)
         Shift? shift = null;
         if (employeeId.HasValue)
         {
@@ -1987,6 +2195,7 @@ public sealed class AttendanceService(
             }
         }
 
+        // Nếu nhân viên không có ca riêng -> lấy ca mặc định công ty
         shift ??= await dbContext.Shifts.AsNoTracking()
             .OrderByDescending(s => s.IsDefault)
             .FirstOrDefaultAsync(ct);

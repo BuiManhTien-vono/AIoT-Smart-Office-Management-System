@@ -11,11 +11,13 @@ using SmartOffice.SharedKernel.Storage;
 namespace SmartOffice.Modules.Occupancy.Application.Services;
 
 /// <summary>
-/// Dịch vụ xử lý nghiệp vụ của Module 3 (Occupancy):
-/// - Quản lý Camera, khung hình hiệu chuẩn (Calibration Frame trên S3/R2) và Đa giác vùng ảo (Virtual Zones).
-/// - Cung cấp cấu hình đa giác chuẩn hóa [0.0, 1.0] cho AI Service.
-/// - Vận hành Máy trạng thái hữu hạn chỗ ngồi (4-State FSM + WRONG_SEAT), Anti-Flicker 3s/15 frames, Lunchtime Mute (12:00-13:30).
-/// - Lưu nhật ký chuyển trạng thái và phát Integration Events sau khi commit DB.
+/// Dịch vụ xử lý nghiệp vụ cốt lõi của Module 3 (Occupancy - Giám sát chỗ ngồi &amp; Hiện diện thông minh):
+/// - Quản lý Camera giám sát (cổng GATE / khu vực bàn DESK), ảnh hiệu chuẩn (Calibration Frame trên R2/MinIO) và Đa giác vùng ảo (Virtual Zones / ROI).
+/// - Cung cấp cấu hình tọa độ đa giác chuẩn hóa [0.0, 1.0] cho AI Worker vẽ vùng nhận diện.
+/// - Vận hành Máy trạng thái hữu hạn chỗ ngồi (4-State FSM: EMPTY, PRESENT, TEMP_AWAY, PROLONGED_AWAY + WRONG_SEAT),
+///   chống nhấp nháy Anti-Flicker (3s / 15 frames), tắt cảnh báo giờ nghỉ trưa (Lunchtime Mute) và miễn trừ khi có đơn nghỉ phép.
+/// - Phối hợp với Night Guard &amp; Attendance để phát hiện người lạ tại bàn chưa check-in, làm ngoài giờ chưa duyệt OT và rời chỗ quá lâu.
+/// - Ghi nhật ký chuyển trạng thái và phát Integration Events sau khi commit DB thành công.
 /// </summary>
 public sealed class OccupancyService(
     OccupancyDbContext dbContext,
@@ -26,18 +28,26 @@ public sealed class OccupancyService(
     ILeaveLookupContract? leaveLookup = null,
     INightGuardLookupContract? nightGuardLookup = null) : IOccupancyService
 {
+    /// <summary>Tùy chọn serialize/deserialize JSON (camelCase, không phân biệt hoa/thường) cho danh sách điểm đa giác bàn.</summary>
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = true
     };
 
-    // Bộ đệm lưu ảnh Snapshot gần nhất của từng Camera (đảm bảo không bao giờ thiếu ảnh hiện trường khi vắng mặt)
+    /// <summary>
+    /// Bộ đệm trong RAM (thread-safe) lưu chuỗi Base64 ảnh Snapshot gần nhất theo từng CameraId.
+    /// Đảm bảo khi phát sinh sự cố vắng mặt/ngoài giờ, luôn có ảnh hiện trường mới nhất kể cả khi payload hiện tại không đính kèm ảnh.
+    /// </summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, string> LatestCameraSnapshots = new();
 
-    // Theo dõi phiên cảnh báo rời chỗ: Mỗi phiên rời chỗ chỉ phát đúng 1 thông báo cho đến khi nhân viên quay lại bàn
+    /// <summary>
+    /// Cờ chống phát cảnh báo trùng lặp (Debounce) theo từng SeatId:
+    /// Mỗi phiên nhân viên rời chỗ quá lâu chỉ bắn đúng 1 sự cố PROLONGED_ABSENCE cho đến khi nhân viên quay lại bàn hoặc bàn reset về EMPTY.
+    /// </summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, bool> SeatProlongedAlertEmitted = new();
 
+    /// <summary>Tập các loại Camera hợp lệ mà hệ thống hỗ trợ (DESK/DESK_AREA cho bàn làm việc, GATE/GATE_FACE cho Kiosk cổng).</summary>
     public static readonly HashSet<string> AllowedCameraTypes = new(StringComparer.OrdinalIgnoreCase)
     {
         "DESK",
@@ -46,11 +56,14 @@ public sealed class OccupancyService(
         "GATE_FACE"
     };
 
-    /// <summary>Tạo mới camera giám sát (cổng Kiosk hoặc bàn làm việc) sau khi kiểm tra trùng mã.</summary>
+    /// <summary>
+    /// Tạo mới một Camera giám sát (cổng Kiosk hoặc khu vực bàn làm việc) sau khi kiểm tra mã camera, nguồn stream và loại camera hợp lệ.
+    /// </summary>
     public async Task<Result<CameraResponse>> CreateCameraAsync(
         CreateCameraRequest request,
         CancellationToken ct = default)
     {
+        // Bước 1: Kiểm tra mã camera và nguồn stream (RTSP/Webcam/URL) bắt buộc phải có
         if (string.IsNullOrWhiteSpace(request.CameraCode))
         {
             return Result.Failure<CameraResponse>(
@@ -63,6 +76,7 @@ public sealed class OccupancyService(
                 new Error("INVALID_STREAM_SOURCE", "Nguồn phát video (streamSource) không được để trống."));
         }
 
+        // Bước 2: Chuẩn hóa loại camera (mặc định DESK) và đối chiếu với AllowedCameraTypes
         var cameraType = string.IsNullOrWhiteSpace(request.CameraType)
             ? "DESK"
             : request.CameraType.Trim().ToUpperInvariant();
@@ -73,6 +87,7 @@ public sealed class OccupancyService(
                 new Error("INVALID_CAMERA_TYPE", $"Loại camera '{cameraType}' không hợp lệ (chấp nhận DESK hoặc GATE)."));
         }
 
+        // Bước 3: Chuẩn hóa mã camera chữ hoa và chặn tạo trùng trong DB
         var code = request.CameraCode.Trim().ToUpperInvariant();
         if (await dbContext.Cameras.AnyAsync(c => c.CameraCode == code, ct))
         {
@@ -80,6 +95,7 @@ public sealed class OccupancyService(
                 new Error("CAMERA_CODE_EXISTS", $"Mã camera '{code}' đã tồn tại trong hệ thống."));
         }
 
+        // Bước 4: Lưu entity Camera mới xuống DB và trả về DTO (kèm Presigned URL ảnh hiệu chuẩn nếu có)
         var camera = new Camera
         {
             CameraCode = code,
@@ -96,12 +112,15 @@ public sealed class OccupancyService(
         return Result.Success(await MapCameraResponseAsync(camera, ct));
     }
 
-    /// <summary>Cập nhật cấu hình camera (tên, loại, nguồn stream, trạng thái online).</summary>
+    /// <summary>
+    /// Cập nhật thông tin cấu hình của một Camera hiện có (tên hiển thị, loại camera, nguồn phát video, phòng ban và trạng thái online).
+    /// </summary>
     public async Task<Result<CameraResponse>> UpdateCameraAsync(
         Guid id,
         UpdateCameraRequest request,
         CancellationToken ct = default)
     {
+        // Bước 1: Tìm camera theo ID
         var camera = await dbContext.Cameras.FirstOrDefaultAsync(c => c.Id == id, ct);
         if (camera is null)
         {
@@ -109,6 +128,7 @@ public sealed class OccupancyService(
                 new Error("CAMERA_NOT_FOUND", $"Không tìm thấy camera với ID '{id}'."));
         }
 
+        // Bước 2: Kiểm tra hợp lệ tên camera, nguồn stream và loại camera
         if (string.IsNullOrWhiteSpace(request.CameraName))
         {
             return Result.Failure<CameraResponse>(
@@ -131,6 +151,7 @@ public sealed class OccupancyService(
                 new Error("INVALID_CAMERA_TYPE", $"Loại camera '{cameraType}' không hợp lệ (chấp nhận DESK hoặc GATE)."));
         }
 
+        // Bước 3: Cập nhật các trường cấu hình và lưu xuống DB
         camera.CameraName = request.CameraName.Trim();
         camera.StreamSource = request.StreamSource.Trim();
         camera.CameraType = cameraType;
@@ -141,11 +162,15 @@ public sealed class OccupancyService(
         return Result.Success(await MapCameraResponseAsync(camera, ct));
     }
 
-    /// <summary>Xóa camera và toàn bộ cấu hình vùng bàn thuộc camera đó.</summary>
+    /// <summary>
+    /// Xóa một Camera cùng toàn bộ dữ liệu phụ thuộc theo thứ tự khóa ngoại an toàn:
+    /// Nhật ký trạng thái ghế (<c>SeatOccupancyLogs</c>) -> Vị trí ghế (<c>Seats</c>) -> <c>Camera</c>.
+    /// </summary>
     public async Task<Result<bool>> DeleteCameraAsync(
         Guid id,
         CancellationToken ct = default)
     {
+        // Bước 1: Xác minh camera tồn tại
         var camera = await dbContext.Cameras.FirstOrDefaultAsync(c => c.Id == id, ct);
         if (camera is null)
         {
@@ -153,10 +178,12 @@ public sealed class OccupancyService(
                 new Error("CAMERA_NOT_FOUND", $"Không tìm thấy camera với ID '{id}'."));
         }
 
+        // Bước 2: Thu thập toàn bộ ghế thuộc camera và các bản ghi log lịch sử của những ghế đó
         var seats = await dbContext.Seats.Where(s => s.CameraId == id).ToListAsync(ct);
         var seatIds = seats.Select(s => s.Id).ToList();
         var logs = await dbContext.SeatOccupancyLogs.Where(l => seatIds.Contains(l.SeatId)).ToListAsync(ct);
 
+        // Bước 3: Xóa lần lượt từ bảng con (Logs -> Seats) rồi mới xóa bảng cha (Camera) để tránh lỗi khóa ngoại
         if (logs.Count > 0)
         {
             dbContext.SeatOccupancyLogs.RemoveRange(logs);
@@ -174,7 +201,10 @@ public sealed class OccupancyService(
         return Result.Success(true);
     }
 
-    /// <summary>Lấy danh sách camera giám sát (có thể lọc theo phòng ban) kèm URL khung hình hiệu chuẩn.</summary>
+    /// <summary>
+    /// Lấy danh sách các Camera giám sát (hỗ trợ lọc theo phòng ban), sắp xếp theo mã camera
+    /// và đính kèm Presigned URL cho ảnh khung hình hiệu chuẩn.
+    /// </summary>
     public async Task<IReadOnlyList<CameraResponse>> GetCamerasAsync(
         Guid? departmentId = null,
         CancellationToken ct = default)
@@ -195,13 +225,17 @@ public sealed class OccupancyService(
         return results;
     }
 
-    /// <summary>Tải khung hình hiệu chuẩn (Calibration Frame) của camera lên Object Storage để vẽ vùng bàn.</summary>
+    /// <summary>
+    /// Tải khung hình hiệu chuẩn (Calibration Frame - ảnh tĩnh chụp từ góc nhìn camera) lên Object Storage
+    /// để giao diện quản trị hiển thị làm ảnh nền cho người dùng vẽ đa giác ROI từng bàn làm việc.
+    /// </summary>
     public async Task<Result<CalibrationFrameUploadResponse>> UploadCalibrationFrameAsync(
         Guid cameraId,
         Stream fileStream,
         string contentType,
         CancellationToken ct = default)
     {
+        // Bước 1: Kiểm tra camera tồn tại
         var camera = await dbContext.Cameras.FirstOrDefaultAsync(c => c.Id == cameraId, ct);
         if (camera is null)
         {
@@ -209,9 +243,11 @@ public sealed class OccupancyService(
                 new Error("CAMERA_NOT_FOUND", "Không tìm thấy camera để cập nhật khung hình hiệu chuẩn."));
         }
 
+        // Bước 2: Lưu ảnh hiệu chuẩn với đường dẫn cố định theo mã camera (tự ghi đè khi chụp lại góc camera)
         var objectKey = $"calibration/{camera.CameraCode.ToLowerInvariant()}_frame.jpg";
         var savedKey = await objectStorage.UploadFileAsync(objectKey, fileStream, contentType, ct);
 
+        // Bước 3: Cập nhật CalibrationFrameKey trong DB và trả về Presigned URL có hiệu lực 15 phút
         camera.CalibrationFrameKey = savedKey;
         await dbContext.SaveChangesAsync(ct);
 
@@ -226,17 +262,22 @@ public sealed class OccupancyService(
             expiryMinutes));
     }
 
-    /// <summary>Tạo mới vị trí bàn làm việc / vùng cấm kèm đa giác chuẩn hóa [0.0, 1.0].</summary>
+    /// <summary>
+    /// Tạo mới một vị trí bàn làm việc hoặc vùng ảo (Virtual Zone) gắn với Camera,
+    /// kiểm tra tính hợp lệ hình học của đa giác tọa độ chuẩn hóa [0.0, 1.0] (PolygonValidator) và gán nhân viên phụ trách (nếu có).
+    /// </summary>
     public async Task<Result<SeatResponse>> CreateSeatAsync(
         CreateSeatRequest request,
         CancellationToken ct = default)
     {
+        // Bước 1: Kiểm tra mã chỗ ngồi không rỗng
         if (string.IsNullOrWhiteSpace(request.SeatCode))
         {
             return Result.Failure<SeatResponse>(
                 new Error("INVALID_SEAT_CODE", "Mã vị trí chỗ ngồi / vùng ảo không được để trống."));
         }
 
+        // Bước 2: Chuẩn hóa loại vùng (mặc định WORK_DESK) và kiểm tra hợp lệ đa giác (>= 3 đỉnh, tọa độ trong [0..1], không tự cắt)
         var zoneType = string.IsNullOrWhiteSpace(request.ZoneType)
             ? "WORK_DESK"
             : request.ZoneType.Trim().ToUpperInvariant();
@@ -247,6 +288,7 @@ public sealed class OccupancyService(
             return Result.Failure<SeatResponse>(validation.Error);
         }
 
+        // Bước 3: Xác minh Camera giám sát tồn tại và mã chỗ ngồi chưa bị trùng
         var cameraExists = await dbContext.Cameras.AnyAsync(c => c.Id == request.CameraId, ct);
         if (!cameraExists)
         {
@@ -261,6 +303,7 @@ public sealed class OccupancyService(
                 new Error("SEAT_CODE_EXISTS", $"Mã chỗ ngồi / vùng ảo '{code}' đã tồn tại."));
         }
 
+        // Bước 4: Nếu có chỉ định nhân viên ngồi cố định tại bàn, kiểm tra nhân viên tồn tại và đang hoạt động
         EmployeeContractDto? assignedEmployee = null;
         if (request.AssignedEmployeeId.HasValue)
         {
@@ -272,6 +315,7 @@ public sealed class OccupancyService(
             }
         }
 
+        // Bước 5: Lưu entity Seat với đa giác serialize JSON, trạng thái khởi tạo EMPTY và số giây hoạt động hôm nay = 0
         var seat = new Seat
         {
             SeatCode = code,
@@ -292,11 +336,14 @@ public sealed class OccupancyService(
         return Result.Success(MapSeatResponse(seat, request.PolygonPoints, assignedEmployee));
     }
 
-    /// <summary>Xóa vị trí bàn làm việc khỏi sơ đồ.</summary>
+    /// <summary>
+    /// Xóa một vị trí bàn làm việc khỏi sơ đồ cùng toàn bộ lịch sử chuyển trạng thái (<c>SeatOccupancyLogs</c>) liên quan.
+    /// </summary>
     public async Task<Result<bool>> DeleteSeatAsync(
         Guid seatId,
         CancellationToken ct = default)
     {
+        // Bước 1: Tìm vị trí ghế cần xóa
         var seat = await dbContext.Seats.FirstOrDefaultAsync(s => s.Id == seatId, ct);
         if (seat is null)
         {
@@ -304,6 +351,7 @@ public sealed class OccupancyService(
                 new Error("SEAT_NOT_FOUND", "Không tìm thấy vị trí bàn làm việc cần xóa."));
         }
 
+        // Bước 2: Xóa trước các bản ghi log lịch sử của ghế rồi mới xóa ghế
         var logs = await dbContext.SeatOccupancyLogs.Where(l => l.SeatId == seatId).ToListAsync(ct);
         if (logs.Count > 0)
         {
@@ -316,12 +364,16 @@ public sealed class OccupancyService(
         return Result.Success(true);
     }
 
-    /// <summary>Cập nhật tọa độ đa giác, nhân viên phụ trách hoặc loại vùng của một bàn làm việc.</summary>
+    /// <summary>
+    /// Cập nhật lại đa giác tọa độ ROI, loại vùng hoặc nhân viên được phân bổ của một bàn làm việc.
+    /// Sau khi đổi vùng, trạng thái bàn được reset về <c>EMPTY</c> và xóa cờ debounce cảnh báo rời chỗ.
+    /// </summary>
     public async Task<Result<SeatResponse>> UpdateSeatPolygonAsync(
         Guid seatId,
         UpdateSeatPolygonRequest request,
         CancellationToken ct = default)
     {
+        // Bước 1: Tìm vị trí bàn theo ID
         var seat = await dbContext.Seats.FirstOrDefaultAsync(s => s.Id == seatId, ct);
         if (seat is null)
         {
@@ -329,6 +381,7 @@ public sealed class OccupancyService(
                 new Error("SEAT_NOT_FOUND", "Không tìm thấy vị trí bàn làm việc / vùng ảo."));
         }
 
+        // Bước 2: Kiểm tra hợp lệ đa giác tọa độ mới theo loại vùng mục tiêu
         var targetZoneType = string.IsNullOrWhiteSpace(request.ZoneType)
             ? seat.ZoneType
             : request.ZoneType.Trim().ToUpperInvariant();
@@ -339,6 +392,7 @@ public sealed class OccupancyService(
             return Result.Failure<SeatResponse>(validation.Error);
         }
 
+        // Bước 3: Nếu request có đổi nhân viên phụ trách thì xác minh nhân viên mới; nếu không thì giữ nguyên nhân viên cũ
         EmployeeContractDto? assignedEmployee = null;
         var targetEmployeeId = request.AssignedEmployeeId ?? seat.AssignedEmployeeId;
         if (request.AssignedEmployeeId.HasValue)
@@ -356,6 +410,7 @@ public sealed class OccupancyService(
             assignedEmployee = await employeeLookup.GetByIdAsync(targetEmployeeId.Value, ct);
         }
 
+        // Bước 4: Ghi đa giác mới, reset trạng thái bàn về EMPTY để AI đo lại từ đầu và xóa cờ debounce
         seat.ZoneType = targetZoneType;
         seat.PolygonPointsJson = JsonSerializer.Serialize(request.PolygonPoints, JsonOptions);
         seat.CurrentState = SeatStateMachine.StateEmpty;
@@ -367,7 +422,10 @@ public sealed class OccupancyService(
         return Result.Success(MapSeatResponse(seat, request.PolygonPoints, assignedEmployee));
     }
 
-    /// <summary>Lấy danh sách bàn làm việc (lọc theo phòng ban, camera, nhân viên hoặc từ khóa tìm kiếm) kèm trạng thái nghỉ trưa.</summary>
+    /// <summary>
+    /// Lấy danh sách bàn làm việc trên sơ đồ (hỗ trợ lọc theo phòng ban, camera, nhân viên và tìm kiếm theo mã/tên bàn hoặc mã/tên NV),
+    /// đồng thời tính toán trạng thái tạm dừng cảnh báo giờ nghỉ trưa (Lunchtime Mute) theo ca của từng nhân viên.
+    /// </summary>
     public async Task<IReadOnlyList<SeatResponse>> GetSeatsAsync(
         Guid? departmentId = null,
         Guid? cameraId = null,
@@ -375,6 +433,7 @@ public sealed class OccupancyService(
         string? search = null,
         CancellationToken ct = default)
     {
+        // Bước 1: Lọc bàn trong DB theo các tiêu chí phòng ban / camera / nhân viên (nếu có)
         var query = dbContext.Seats.AsQueryable();
         if (departmentId.HasValue)
         {
@@ -394,10 +453,13 @@ public sealed class OccupancyService(
         var normalizedSearch = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
         var seats = await query.OrderBy(s => s.SeatCode).ToListAsync(ct);
         var results = new List<SeatResponse>(seats.Count);
+
+        // Bước 2: Chuẩn bị khung giờ nghỉ trưa mặc định và bộ đệm cache theo EmployeeId để tránh gọi lặp sang module Attendance
         var nowUtc = DateTimeOffset.UtcNow;
         var defaultLunchWindow = await workScheduleLookup.GetEmployeeLunchWindowAsync(null, ct);
         var lunchWindowCache = new Dictionary<Guid, (bool HasShift, TimeOnly? LunchStart, TimeOnly? LunchEnd)>();
 
+        // Bước 3: Duyệt từng bàn -> nạp thông tin nhân viên, lọc từ khóa tìm kiếm, tính trạng thái nghỉ trưa và giải mã đa giác
         foreach (var seat in seats)
         {
             EmployeeContractDto? emp = null;
@@ -406,6 +468,7 @@ public sealed class OccupancyService(
                 emp = await employeeLookup.GetByIdAsync(seat.AssignedEmployeeId.Value, ct);
             }
 
+            // Lọc từ khóa tìm kiếm trên cả mã/tên bàn và mã/tên nhân viên (không phân biệt hoa/thường)
             if (normalizedSearch is not null)
             {
                 bool matches =
@@ -419,6 +482,7 @@ public sealed class OccupancyService(
                 }
             }
 
+            // Tra cứu khung giờ nghỉ trưa riêng của nhân viên (có cache trong phạm vi request)
             (bool HasShift, TimeOnly? LunchStart, TimeOnly? LunchEnd) lunchWindow = defaultLunchWindow;
             if (seat.AssignedEmployeeId.HasValue)
             {
@@ -429,6 +493,7 @@ public sealed class OccupancyService(
                 }
             }
 
+            // Xác định hiện tại có đang nằm trong giờ nghỉ trưa để Frontend hiển thị badge "Đang nghỉ trưa"
             var (hasLunchBreak, lunchStartStr, lunchEndStr, isLunchMuted) = ComputeLunchStatus(
                 lunchWindow.HasShift,
                 lunchWindow.LunchStart,
@@ -442,11 +507,14 @@ public sealed class OccupancyService(
         return results;
     }
 
-    /// <summary>Cung cấp cấu hình vùng bàn chuẩn hóa [0.0, 1.0] cho AI Service theo mã camera.</summary>
+    /// <summary>
+    /// Cung cấp gói cấu hình vùng bàn (tọa độ đa giác chuẩn hóa [0.0, 1.0] và nguồn stream) cho AI Worker khi khởi động theo mã camera.
+    /// </summary>
     public async Task<Result<CameraZoneConfigResponse>> GetCameraZoneConfigAsync(
         string cameraCode,
         CancellationToken ct = default)
     {
+        // Bước 1: Kiểm tra mã camera và tìm camera tương ứng trong DB
         if (string.IsNullOrWhiteSpace(cameraCode))
         {
             return Result.Failure<CameraZoneConfigResponse>(
@@ -463,6 +531,7 @@ public sealed class OccupancyService(
                 new Error("CAMERA_NOT_FOUND", $"Không tìm thấy cấu hình cho camera '{normalizedCode}'."));
         }
 
+        // Bước 2: Tải toàn bộ vùng bàn thuộc camera và giải mã tọa độ đa giác JSON sang danh sách PolygonPointDto
         var seats = await dbContext.Seats
             .Where(s => s.CameraId == camera.Id)
             .OrderBy(s => s.SeatCode)
@@ -486,11 +555,18 @@ public sealed class OccupancyService(
             zones));
     }
 
-    /// <summary>Đồng bộ trạng thái hiện diện từ AI Service qua FSM (Anti-Flicker, Lunchtime Mute, Night Guard Mức 1/2/3) và phát Event.</summary>
+    /// <summary>
+    /// Hàm lõi đồng bộ trạng thái hiện diện chỗ ngồi theo thời gian thực từ AI Worker (YOLO + Face/Tracking):
+    /// - Duyệt từng quan sát bàn (<c>Observations</c>), kiểm tra đơn nghỉ phép miễn trừ, khung giờ nghỉ trưa và đưa qua Máy trạng thái FSM (<see cref="SeatStateMachine.Evaluate"/>).
+    /// - Phát hiện và sinh sự kiện cho: Rời chỗ quá lâu (<c>PROLONGED_ABSENCE</c> có debounce), Ngồi nhầm chỗ (<c>WRONG_SEAT</c>),
+    ///   Chế độ Trực đêm Night Guard (Mức 1 OT / Mức 2 không OT / Mức 3 người lạ), Ban ngày chưa check-in / ngoài ca chưa OT, và Ngồi vào bàn khi chủ bàn đang nghỉ phép.
+    /// - Commit toàn bộ thay đổi trạng thái &amp; log xuống DB trước rồi mới phát hàng loạt Integration Events để đảm bảo nhất quán dữ liệu.
+    /// </summary>
     public async Task<Result<OccupancyStateSyncResponse>> SyncOccupancyStateAsync(
         OccupancyStateSyncRequest request,
         CancellationToken ct = default)
     {
+        // Bước 1: Kiểm tra payload hợp lệ (phải có mã camera và ít nhất 1 quan sát chỗ ngồi)
         if (string.IsNullOrWhiteSpace(request.CameraCode))
         {
             return Result.Failure<OccupancyStateSyncResponse>(
@@ -503,6 +579,7 @@ public sealed class OccupancyService(
                 new Error("EMPTY_OBSERVATIONS", "Danh sách trạng thái quan sát (observations) không được để trống."));
         }
 
+        // Bước 2: Tìm camera theo mã chuẩn hóa
         var normalizedCamCode = request.CameraCode.Trim().ToUpperInvariant();
         var camera = await dbContext.Cameras
             .FirstOrDefaultAsync(c => c.CameraCode == normalizedCamCode, ct);
@@ -513,12 +590,13 @@ public sealed class OccupancyService(
                 new Error("CAMERA_NOT_FOUND", $"Camera '{normalizedCamCode}' chưa được đăng ký trong hệ thống."));
         }
 
-        // Cập nhật bộ đệm ảnh chụp mới nhất của Camera nếu có
+        // Bước 3: Cập nhật bộ đệm ảnh chụp mới nhất của Camera (dùng làm bằng chứng dự phòng khi có sự cố)
         if (!string.IsNullOrWhiteSpace(request.SnapshotBase64))
         {
             LatestCameraSnapshots[camera.Id] = request.SnapshotBase64;
         }
 
+        // Bước 4: Nạp toàn bộ bàn thuộc camera vào Dictionary (tra cứu O(1) theo SeatCode) và khởi tạo các hàng đợi sự kiện chờ phát
         var capturedAtUtc = request.CapturedAtUtc ?? VietnamDateTime.Now;
         var seatsOnCamera = await dbContext.Seats
             .Where(s => s.CameraId == camera.Id)
@@ -532,6 +610,7 @@ public sealed class OccupancyService(
         var pendingUnauthorizedOnLeaveEvents = new List<UnauthorizedSeatAccessDetectedIntegrationEvent>();
         int transitionsCount = 0;
 
+        // Bước 5: Xử lý lần lượt từng quan sát chỗ ngồi (obs) do AI Worker gửi lên
         foreach (var obs in request.Observations)
         {
             if (string.IsNullOrWhiteSpace(obs.SeatCode) ||
@@ -541,6 +620,7 @@ public sealed class OccupancyService(
                     new Error("SEAT_NOT_FOUND", $"Không tìm thấy vị trí bàn '{obs.SeatCode}' thuộc camera '{normalizedCamCode}'."));
             }
 
+            // Bước 5.1: Kiểm tra xem chủ bàn có đơn nghỉ phép đã duyệt tại thời điểm này hay không (miễn trừ cảnh báo rời chỗ)
             bool hasApprovedExemption = false;
             bool isPaidExemption = false;
             string? exemptionLeaveType = null;
@@ -556,11 +636,12 @@ public sealed class OccupancyService(
                 }
             }
 
+            // Bước 5.2: Chuẩn hóa trạng thái đầu vào cho FSM (xử lý bàn EMPTY vừa reset hoặc vừa mới rời đi)
             var effectiveThreshold = request.ProlongedAbsenceThresholdSeconds ?? SeatStateMachine.DefaultProlongedAbsenceSeconds;
             var effectiveCurrentState = seat.CurrentState;
             if (!obs.IsOccupied && obs.UnoccupiedContinuousSeconds == 0 && obs.UnoccupiedContinuousFrames == 0)
             {
-                // AI Service báo bàn đang ở trạng thái EMPTY gốc (chưa có phiên ngồi hoặc vừa reset)
+                // AI Service báo bàn đang ở trạng thái EMPTY gốc (chưa có phiên ngồi hoặc vừa reset) -> xóa cờ debounce
                 effectiveCurrentState = SeatStateMachine.StateEmpty;
                 seat.CurrentState = SeatStateMachine.StateEmpty;
                 SeatProlongedAlertEmitted[seat.Id] = false;
@@ -569,21 +650,23 @@ public sealed class OccupancyService(
                      !obs.IsOccupied &&
                      obs.UnoccupiedContinuousSeconds > 0)
             {
+                // Đã có bộ đếm rời chỗ từ AI nhưng DB đang là EMPTY -> đưa tạm sang TEMP_AWAY để FSM đánh giá ngưỡng vắng mặt
                 effectiveCurrentState = SeatStateMachine.StateTempAway;
             }
 
+            // Nếu đã có người ngồi lại hoặc thời gian rời chỗ chưa chạm ngưỡng -> reset cờ debounce cho phiên rời chỗ tiếp theo
             if (obs.IsOccupied || (obs.UnoccupiedContinuousSeconds > 0 && obs.UnoccupiedContinuousSeconds < effectiveThreshold))
             {
                 SeatProlongedAlertEmitted[seat.Id] = false;
             }
 
-            // Lấy khung giờ nghỉ trưa của nhân viên gán tại bàn (nếu có ca không nghỉ trưa thì hasLunchBreak = false)
+            // Bước 5.3: Lấy khung giờ nghỉ trưa của nhân viên gán tại bàn (nếu ca không có nghỉ trưa thì hasLunchBreak = false)
             var (hasShift, lunchStart, lunchEnd) = await workScheduleLookup.GetEmployeeLunchWindowAsync(
                 seat.AssignedEmployeeId,
                 ct);
             bool hasLunchBreak = !hasShift || (lunchStart.HasValue && lunchEnd.HasValue);
 
-            // Đóng gói ngữ cảnh đánh giá FSM cho vị trí bàn hiện tại
+            // Bước 5.4: Đóng gói ngữ cảnh đầu vào và chạy Máy trạng thái hữu hạn (SeatStateMachine.Evaluate)
             var evalContext = new SeatStateMachine.StateEvaluationContext(
                 CurrentState: effectiveCurrentState,
                 StateUpdatedAtUtc: seat.StateUpdatedAt,
@@ -604,12 +687,14 @@ public sealed class OccupancyService(
 
             var outcome = SeatStateMachine.Evaluate(evalContext);
 
+            // Bỏ qua gói tin đến trễ (out-of-order); nếu hợp lệ thì cộng dồn ActiveSecondsToday và cập nhật mốc thời gian
             if (!outcome.IsIgnoredOutOfOrder)
             {
                 seat.ActiveSecondsToday = outcome.UpdatedActiveSecondsToday;
                 seat.StateUpdatedAt = outcome.UpdatedStateTimestampUtc;
             }
 
+            // Bước 5.5: Nếu trạng thái bàn thực sự thay đổi -> ghi SeatOccupancyLog và xếp hàng các Integration Events tương ứng
             if (outcome.StateChanged)
             {
                 transitionsCount++;
@@ -626,6 +711,7 @@ public sealed class OccupancyService(
                 };
                 dbContext.SeatOccupancyLogs.Add(logEntry);
 
+                // Sự kiện cập nhật sơ đồ ghế real-time qua SignalR và đồng bộ Reporting
                 pendingStateEvents.Add(new SeatStateChangedIntegrationEvent(
                     Guid.NewGuid(),
                     capturedAtUtc,
@@ -643,12 +729,13 @@ public sealed class OccupancyService(
                     hasLunchBreak ? (lunchStart ?? SeatStateMachine.DefaultLunchStart).ToString("HH:mm") : null,
                     hasLunchBreak ? (lunchEnd ?? SeatStateMachine.DefaultLunchEnd).ToString("HH:mm") : null));
 
-                // Nếu nhân viên đang ở PRESENT hoặc TEMP_AWAY -> Reset cờ đã báo vắng mặt cho bàn này
+                // Nếu nhân viên đang ở PRESENT hoặc mới TEMP_AWAY -> Reset cờ đã báo vắng mặt cho bàn này
                 if (outcome.NewState == SeatStateMachine.StatePresent || outcome.NewState == SeatStateMachine.StateTempAway)
                 {
                     SeatProlongedAlertEmitted[seat.Id] = false;
                 }
 
+                // Kịch bản A: Rời chỗ quá thời gian quy định (PROLONGED_AWAY)
                 if (outcome.ProlongedAbsenceAlertTriggered)
                 {
                     // Debounce: Mỗi phiên rời bàn chỉ phát đúng 1 cảnh báo cho đến khi nhân viên quay lại bàn
@@ -673,7 +760,7 @@ public sealed class OccupancyService(
                             targetEmployeeId,
                             outcome.PreviousStateDurationSeconds));
 
-                        // Đưa sự cố ra khỏi chỗ quá thời gian (>= 15s) vào An ninh & Sự cố (SOC) kèm ảnh chụp hiện trường
+                        // Đồng thời tạo sự cố an ninh (PROLONGED_ABSENCE - Mức 2) kèm ảnh chụp hiện trường gửi về SOC
                         var incidentId = Guid.NewGuid();
                         var snapshotToSave = !string.IsNullOrWhiteSpace(request.SnapshotBase64)
                             ? request.SnapshotBase64
@@ -696,6 +783,7 @@ public sealed class OccupancyService(
                     }
                 }
 
+                // Kịch bản B: Phát hiện nhân viên khác ngồi nhầm vào bàn đã gán cố định (WRONG_SEAT)
                 if (outcome.WrongSeatAlertTriggered &&
                     seat.AssignedEmployeeId.HasValue &&
                     obs.DetectedEmployeeId.HasValue)
@@ -710,7 +798,7 @@ public sealed class OccupancyService(
                         obs.DetectedEmployeeId.Value));
                 }
 
-                // Kiểm tra Cảnh báo An ninh Chỗ ngồi khi nhân viên vừa bắt đầu hiện diện (FSM chuyển sang PRESENT)
+                // Kịch bản C: Kiểm tra Cảnh báo An ninh Chỗ ngồi khi bàn vừa chuyển sang trạng thái PRESENT (có người ngồi)
                 if (outcome.NewState == SeatStateMachine.StatePresent && !hasApprovedExemption)
                 {
                     // Kiểm tra xem thời điểm hiện tại có đang trong chế độ Trực đêm (19:00-06:30 UTC+7, cuối tuần, ngày lễ)
@@ -719,7 +807,9 @@ public sealed class OccupancyService(
 
                     if (isNightGuard)
                     {
-                        // Nhánh Night Guard: nhận diện được nhân viên -> kiểm tra OT (Mức 1 hoặc Mức 2); không nhận diện được -> Mức 3
+                        // Nhánh C1 (Night Guard đang BẬT):
+                        // - Nhận diện được nhân viên -> kiểm tra OT: có OT -> Mức 1 (im lặng), không OT -> Mức 2 (cảnh báo)
+                        // - Không nhận diện được khuôn mặt -> Mức 3 (đột nhập / người lạ khẩn cấp)
                         if (obs.DetectedEmployeeId.HasValue)
                         {
                             var detectedEmpId = obs.DetectedEmployeeId.Value;
@@ -798,6 +888,7 @@ public sealed class OccupancyService(
                     }
                     else if (seat.AssignedEmployeeId.HasValue)
                     {
+                        // Nhánh C2 (Ban ngày - giờ hành chính): đối chiếu chéo với dữ liệu chấm công (Attendance)
                         var localTime = capturedAtUtc.ToOffset(TimeSpan.FromHours(7));
                         var workDate = DateOnly.FromDateTime(localTime.DateTime);
                         bool hasCheckedIn = await workScheduleLookup.HasEmployeeCheckedInTodayAsync(
@@ -807,7 +898,7 @@ public sealed class OccupancyService(
 
                         if (!hasCheckedIn)
                         {
-                            // Kịch bản 1: Người lạ / Chưa check-in vào chỗ làm việc trong khi nhân viên đó chưa chấm công vào công ty
+                            // Kịch bản 1: Chủ bàn chưa chấm công vào cổng nhưng đã có người ngồi tại bàn -> Cảnh báo Mức 3 (người lạ chiếm chỗ)
                             var actionSummary = $"Phát hiện người lạ/chưa check-in chiếm chỗ tại bàn {seat.SeatCode} trong khi nhân viên chưa check-in vào công ty.";
                             var incidentId = Guid.NewGuid();
                             var snapshotToSave = !string.IsNullOrWhiteSpace(request.SnapshotBase64)
@@ -830,15 +921,14 @@ public sealed class OccupancyService(
                         }
                         else
                         {
-                            // Kịch bản 2: Nhân viên ĐÃ CHẤM CÔNG và vào bàn làm việc -> Kiểm tra ca làm việc & đơn OT
+                            // Kịch bản 2: Nhân viên ĐÃ CHẤM CÔNG -> Kiểm tra xem thời điểm ngồi có nằm trong ca hành chính (+20p ân hạn) hoặc đơn OT không
                             var scheduleCheck = await workScheduleLookup.ValidateEmployeePresenceTimeAsync(
                                 seat.AssignedEmployeeId.Value,
                                 capturedAtUtc,
                                 gracePeriodMinutes: 20,
                                 ct);
 
-                            // Nếu ĐÃ ĐƯỢC DUYỆT OT (IsWithinApprovedOt) hoặc ĐANG TRONG CA HÀNH CHÍNH (+20p ân hạn) -> HỢP LỆ (Không báo lỗi)
-                            // Nếu ngoài ca hành chính VÀ CHƯA CÓ ĐƠN OT ĐƯỢC DUYỆT -> Báo Ngoài giờ chưa đăng ký OT
+                            // Nếu ngoài ca hành chính VÀ chưa có đơn OT được duyệt -> Báo Mức 2 (Hiện diện ngoài giờ chưa duyệt OT)
                             if (!scheduleCheck.IsAuthorizedToWork)
                             {
                                 var actionSummary = $"Cảnh báo hiện diện ngoài giờ chưa có đơn OT được duyệt: Nhân viên ngồi tại bàn {seat.SeatCode} ngoài ca hành chính (+20p ân hạn) và chưa có đơn OT phê duyệt.";
@@ -865,6 +955,7 @@ public sealed class OccupancyService(
                     }
                 }
 
+                // Kịch bản D: Phát hiện có người ngồi vào bàn trong khi chủ bàn đang có đơn nghỉ phép đã duyệt
                 if (outcome.UnauthorizedAccessOnLeaveTriggered &&
                     seat.AssignedEmployeeId.HasValue)
                 {
@@ -881,6 +972,7 @@ public sealed class OccupancyService(
                 }
             }
 
+            // Ghi nhận kết quả đánh giá từng bàn để trả về trong response cho AI Worker
             transitionResults.Add(new SeatStateTransitionResultDto(
                 seat.Id,
                 seat.SeatCode,
@@ -895,9 +987,10 @@ public sealed class OccupancyService(
                 outcome.Message));
         }
 
+        // Bước 6: Lưu toàn bộ thay đổi trạng thái bàn & log vào DB trước (dùng CancellationToken.None để tránh ngắt ngang khi client timeout)
         await dbContext.SaveChangesAsync(CancellationToken.None);
 
-        // Phát toàn bộ Integration Events sau khi dữ liệu đã commit thành công xuống DB (dùng CancellationToken.None để tránh bị ngắt giữa chừng khi xử lý nhiều bàn)
+        // Bước 7: Phát toàn bộ Integration Events sau khi dữ liệu đã commit thành công xuống DB (đảm bảo mẫu Transactional-like safety)
         foreach (var stateEvt in pendingStateEvents)
         {
             await eventBus.PublishAsync(stateEvt, CancellationToken.None);
@@ -931,12 +1024,16 @@ public sealed class OccupancyService(
             transitionResults));
     }
 
-    /// <summary>Lấy nhật ký chuyển trạng thái chỗ ngồi gần nhất.</summary>
+    /// <summary>
+    /// Lấy nhật ký lịch sử chuyển trạng thái chỗ ngồi gần nhất (mặc định 50 bản ghi, giới hạn [1..500]),
+    /// có hỗ trợ lọc theo từng vị trí bàn (<paramref name="seatId"/>).
+    /// </summary>
     public async Task<IReadOnlyList<SeatOccupancyLogResponse>> GetOccupancyLogsAsync(
         Guid? seatId = null,
         int limit = 50,
         CancellationToken ct = default)
     {
+        // Giới hạn số lượng bản ghi trả về trong [1, 500] và join với bảng Seats để lấy SeatCode
         var clampedLimit = Math.Clamp(limit, 1, 500);
         var query = from log in dbContext.SeatOccupancyLogs
                     join seat in dbContext.Seats on log.SeatId equals seat.Id
@@ -963,6 +1060,10 @@ public sealed class OccupancyService(
             x.Log.RecordedAt)).ToList();
     }
 
+    /// <summary>
+    /// Hàm hỗ trợ nội bộ: ánh xạ entity <see cref="Camera"/> sang DTO <see cref="CameraResponse"/>
+    /// và ký Presigned URL 15 phút cho ảnh khung hình hiệu chuẩn (nếu đã tải lên).
+    /// </summary>
     private async Task<CameraResponse> MapCameraResponseAsync(Camera camera, CancellationToken ct)
     {
         string? presignedUrl = null;
@@ -984,21 +1085,29 @@ public sealed class OccupancyService(
             camera.CreatedAt);
     }
 
+    /// <summary>
+    /// Hàm hỗ trợ nội bộ: tính toán thông tin khung giờ nghỉ trưa của bàn và xác định thời điểm hiện tại (giờ VN UTC+7)
+    /// có đang nằm trong giờ nghỉ trưa (<c>IsLunchMuted = true</c>) hay không (hỗ trợ cả khung giờ vắt qua nửa đêm).
+    /// </summary>
     private static (bool HasLunchBreak, string? LunchStart, string? LunchEnd, bool IsLunchMuted) ComputeLunchStatus(
         bool hasShift,
         TimeOnly? lunchStart,
         TimeOnly? lunchEnd,
         DateTimeOffset nowUtc)
     {
+        // Nếu nhân viên có ca làm việc riêng nhưng ca đó không cấu hình giờ nghỉ trưa -> không bật Lunchtime Mute
         bool hasLunchBreak = !hasShift || (lunchStart.HasValue && lunchEnd.HasValue);
         if (!hasLunchBreak)
         {
             return (false, null, null, false);
         }
 
+        // Lấy khung giờ nghỉ trưa của ca hoặc rơi về mặc định hệ thống (12:00 - 13:30)
         var effStart = lunchStart ?? SeatStateMachine.DefaultLunchStart;
         var effEnd = lunchEnd ?? SeatStateMachine.DefaultLunchEnd;
         var currentTime = VietnamDateTime.ToVietnamTimeOnly(nowUtc);
+
+        // Kiểm tra currentTime có nằm trong [effStart, effEnd] (hỗ trợ cả trường hợp effStart > effEnd qua nửa đêm)
         bool isLunch = effStart <= effEnd
             ? currentTime >= effStart && currentTime <= effEnd
             : currentTime >= effStart || currentTime <= effEnd;
@@ -1006,6 +1115,9 @@ public sealed class OccupancyService(
         return (true, effStart.ToString("HH:mm"), effEnd.ToString("HH:mm"), isLunch);
     }
 
+    /// <summary>
+    /// Hàm hỗ trợ nội bộ: ánh xạ entity <see cref="Seat"/>, danh sách đỉnh đa giác, thông tin nhân viên và trạng thái nghỉ trưa sang <see cref="SeatResponse"/>.
+    /// </summary>
     private static SeatResponse MapSeatResponse(
         Seat seat,
         IReadOnlyList<PolygonPointDto> points,
@@ -1035,9 +1147,13 @@ public sealed class OccupancyService(
             isLunchMuted);
     }
 
-    /// <summary>Đưa toàn bộ bàn thuộc một camera về trạng thái EMPTY và phát SignalR.</summary>
+    /// <summary>
+    /// Đưa toàn bộ bàn làm việc thuộc một Camera về trạng thái <c>EMPTY</c>, ghi log chuyển trạng thái,
+    /// xóa cờ debounce và phát sự kiện SignalR (thường gọi khi AI Worker khởi động lại hoặc dừng stream camera).
+    /// </summary>
     public async Task<Result<int>> ResetCameraSeatsAsync(string cameraCode, CancellationToken ct = default)
     {
+        // Bước 1: Kiểm tra mã camera và tra cứu camera (AsNoTracking vì chỉ cần Id)
         if (string.IsNullOrWhiteSpace(cameraCode))
         {
             return Result.Failure<int>(new Error("INVALID_CAMERA_CODE", "Mã camera không được để trống."));
@@ -1053,6 +1169,7 @@ public sealed class OccupancyService(
             return Result.Failure<int>(new Error("CAMERA_NOT_FOUND", $"Không tìm thấy camera '{normalizedCamCode}'."));
         }
 
+        // Bước 2: Lấy tất cả các bàn thuộc camera này
         var seats = await dbContext.Seats
             .Where(s => s.CameraId == camera.Id)
             .ToListAsync(ct);
@@ -1062,6 +1179,7 @@ public sealed class OccupancyService(
             return Result.Success(0);
         }
 
+        // Bước 3: Reset cờ debounce và đưa mọi bàn chưa EMPTY về EMPTY kèm ghi log + chuẩn bị sự kiện
         var now = DateTimeOffset.UtcNow;
         int resetCount = 0;
         var pendingEvents = new List<SeatStateChangedIntegrationEvent>();
@@ -1103,6 +1221,7 @@ public sealed class OccupancyService(
             }
         }
 
+        // Bước 4: Chỉ ghi DB và bắn sự kiện nếu thực sự có ít nhất 1 bàn thay đổi trạng thái
         if (resetCount > 0)
         {
             await dbContext.SaveChangesAsync(ct);
@@ -1115,11 +1234,16 @@ public sealed class OccupancyService(
         return Result.Success(resetCount);
     }
 
-    /// <summary>Thực hiện thao tác hàng loạt trên nhiều bàn (đổi trạng thái, hủy gán nhân viên, đổi loại vùng, xóa).</summary>
+    /// <summary>
+    /// Thực hiện thao tác quản trị hàng loạt trên danh sách nhiều bàn làm việc cùng lúc:
+    /// <c>SET_STATE</c> (ép đổi trạng thái + ghi log + phát event), <c>UNASSIGN_EMPLOYEE</c> (gỡ nhân viên khỏi bàn),
+    /// <c>CHANGE_ZONE_TYPE</c> (đổi loại vùng) hoặc <c>DELETE</c> (xóa hàng loạt).
+    /// </summary>
     public async Task<Result<BatchSeatActionResult>> BatchUpdateSeatsAsync(
         BatchSeatActionRequest request,
         CancellationToken ct = default)
     {
+        // Bước 1: Kiểm tra danh sách SeatIds đầu vào không rỗng và tồn tại trong DB
         if (request.SeatIds is null || request.SeatIds.Count == 0)
         {
             return Result.Failure<BatchSeatActionResult>(
@@ -1141,9 +1265,11 @@ public sealed class OccupancyService(
         var action = request.Action?.Trim().ToUpperInvariant() ?? "SET_STATE";
         int processedCount = 0;
 
+        // Bước 2: Phân nhánh xử lý theo mã hành động (action)
         switch (action)
         {
             case "SET_STATE":
+                // Ép chuyển trạng thái các bàn đang khác targetState, ghi log và xếp hàng sự kiện SignalR
                 var targetState = request.NewState?.Trim().ToUpperInvariant() ?? SeatStateMachine.StateEmpty;
                 foreach (var seat in seats)
                 {
@@ -1182,6 +1308,7 @@ public sealed class OccupancyService(
                 break;
 
             case "UNASSIGN_EMPLOYEE":
+                // Gỡ liên kết nhân viên khỏi tất cả các bàn được chọn
                 foreach (var seat in seats)
                 {
                     if (seat.AssignedEmployeeId.HasValue)
@@ -1193,6 +1320,7 @@ public sealed class OccupancyService(
                 break;
 
             case "CHANGE_ZONE_TYPE":
+                // Đổi loại vùng (WORK_DESK / RESTRICTED_ZONE...) cho tất cả các bàn được chọn
                 var zoneType = request.ZoneType?.Trim().ToUpperInvariant() ?? "WORK_DESK";
                 foreach (var seat in seats)
                 {
@@ -1202,6 +1330,7 @@ public sealed class OccupancyService(
                 break;
 
             case "DELETE":
+                // Xóa toàn bộ các bàn được chọn khỏi DB
                 dbContext.Seats.RemoveRange(seats);
                 processedCount = seats.Count;
                 break;
@@ -1211,6 +1340,7 @@ public sealed class OccupancyService(
                     new Error("INVALID_ACTION", $"Hành động '{action}' không hợp lệ."));
         }
 
+        // Bước 3: Lưu DB và phát các sự kiện thay đổi trạng thái (nếu có)
         await dbContext.SaveChangesAsync(ct);
 
         foreach (var evt in pendingEvents)
@@ -1224,6 +1354,10 @@ public sealed class OccupancyService(
             $"Thao tác '{action}' thành công trên {processedCount}/{seats.Count} bàn làm việc."));
     }
 
+    /// <summary>
+    /// Hàm hỗ trợ nội bộ: giải mã chuỗi JSON lưu danh sách đỉnh đa giác bàn làm việc sang <see cref="PolygonPointDto"/>.
+    /// Trả về danh sách rỗng nếu JSON rỗng hoặc bị lỗi định dạng thay vì ném ngoại lệ.
+    /// </summary>
     private static IReadOnlyList<PolygonPointDto> DeserializePolygon(string? json)
     {
         if (string.IsNullOrWhiteSpace(json))
@@ -1241,6 +1375,10 @@ public sealed class OccupancyService(
         }
     }
 
+    /// <summary>
+    /// Hàm hỗ trợ nội bộ: giải mã ảnh hiện trường dạng Base64 từ AI Worker, lưu ngay xuống đĩa cục bộ Backend
+    /// và đẩy bất đồng bộ lên Object Storage (R2/MinIO) trên luồng nền (<c>Task.Run</c>) để không làm chậm vòng lặp xử lý nhiều bàn.
+    /// </summary>
     private async Task<string> TrySaveDeskSnapshotAsync(
         Guid incidentId,
         DateTimeOffset capturedAtUtc,
@@ -1254,9 +1392,11 @@ public sealed class OccupancyService(
 
         try
         {
+            // Bước 1: Tạo đường dẫn lưu trữ theo ngày và mã sự cố
             var dateFolder = capturedAtUtc.ToString("yyyy-MM-dd");
             var objectKey = $"security_evidence/{dateFolder}/incident_{incidentId:N}_snapshot.jpg";
 
+            // Bước 2: Cắt bỏ tiền tố Data URI (ví dụ "data:image/jpeg;base64,") nếu có rồi giải mã sang byte[]
             var cleanBase64 = snapshotBase64.Trim();
             var commaIdx = cleanBase64.IndexOf(',');
             if (commaIdx >= 0)
@@ -1266,6 +1406,7 @@ public sealed class OccupancyService(
 
             var fileBytes = Convert.FromBase64String(cleanBase64);
 
+            // Bước 3: Lưu bản sao cục bộ trước để đảm bảo ảnh sẵn sàng xem ngay lập tức
             var localFilePath = Path.Combine(AppContext.BaseDirectory, "storage", objectKey.Replace('/', Path.DirectorySeparatorChar));
             var dir = Path.GetDirectoryName(localFilePath);
             if (!string.IsNullOrEmpty(dir))
@@ -1274,7 +1415,7 @@ public sealed class OccupancyService(
             }
             await File.WriteAllBytesAsync(localFilePath, fileBytes, CancellationToken.None);
 
-            // Tải lên Object Storage (Cloudflare R2) trên luồng nền để không làm chậm vòng lặp xử lý nhiều bàn cùng lúc
+            // Bước 4: Đẩy ảnh lên Object Storage (Cloudflare R2/MinIO) trên luồng nền (fire-and-forget an toàn có try/catch)
             _ = Task.Run(async () =>
             {
                 try
