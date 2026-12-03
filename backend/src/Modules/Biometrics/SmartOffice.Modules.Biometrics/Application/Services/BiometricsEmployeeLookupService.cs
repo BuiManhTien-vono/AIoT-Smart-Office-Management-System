@@ -11,6 +11,7 @@ namespace SmartOffice.Modules.Biometrics.Application.Services;
 /// </summary>
 public sealed class BiometricsEmployeeLookupService(BiometricsDbContext dbContext) : IEmployeeLookupContract
 {
+    /// <summary>Tra cứu thông tin nhân viên kèm mã phòng ban theo EmployeeId.</summary>
     public async Task<EmployeeContractDto?> GetByIdAsync(Guid employeeId, CancellationToken cancellationToken = default)
     {
         return await (
@@ -29,6 +30,7 @@ public sealed class BiometricsEmployeeLookupService(BiometricsDbContext dbContex
         ).FirstOrDefaultAsync(cancellationToken);
     }
 
+    /// <summary>Tra cứu thông tin nhân viên theo mã nhân viên (chuẩn hóa chữ hoa).</summary>
     public async Task<EmployeeContractDto?> GetByCodeAsync(string employeeCode, CancellationToken cancellationToken = default)
     {
         var normalized = employeeCode.Trim().ToUpperInvariant();
@@ -48,6 +50,7 @@ public sealed class BiometricsEmployeeLookupService(BiometricsDbContext dbContex
         ).FirstOrDefaultAsync(cancellationToken);
     }
 
+    /// <summary>Lấy danh sách toàn bộ nhân viên đang hoạt động, sắp xếp theo mã nhân viên.</summary>
     public async Task<IReadOnlyList<EmployeeContractDto>> GetAllActiveAsync(CancellationToken cancellationToken = default)
     {
         return await (
@@ -67,6 +70,7 @@ public sealed class BiometricsEmployeeLookupService(BiometricsDbContext dbContex
         ).ToListAsync(cancellationToken);
     }
 
+    /// <summary>Lấy Telegram Chat ID của nhân viên đang hoạt động để gửi thông báo trực tiếp.</summary>
     public async Task<string?> GetTelegramChatIdAsync(Guid employeeId, CancellationToken cancellationToken = default)
     {
         return await dbContext.Employees
@@ -75,6 +79,7 @@ public sealed class BiometricsEmployeeLookupService(BiometricsDbContext dbContex
             .FirstOrDefaultAsync(cancellationToken);
     }
 
+    /// <summary>Lấy địa chỉ email của nhân viên đang hoạt động để gửi cảnh báo nghiệp vụ.</summary>
     public async Task<string?> GetEmailAsync(Guid employeeId, CancellationToken cancellationToken = default)
     {
         return await dbContext.Employees

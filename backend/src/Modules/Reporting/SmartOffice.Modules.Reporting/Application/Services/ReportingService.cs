@@ -29,6 +29,7 @@ public sealed class ReportingService(ReportingDbContext dbContext) : IReportingS
     private const int TokenExpirySeconds = JwtTokenHelper.DefaultExpirySeconds;
     private const string JwtSigningKey = JwtTokenHelper.DefaultSigningKey;
 
+    /// <summary>Tạo tài khoản vận hành mới với vai trò RBAC hợp lệ (ADMIN, HR, DEPT_LEAD, SECURITY).</summary>
     public async Task<Result<AppUserResponse>> CreateUserAsync(
         CreateAppUserRequest request,
         CancellationToken ct = default)
@@ -84,6 +85,7 @@ public sealed class ReportingService(ReportingDbContext dbContext) : IReportingS
         return Result.Success(MapUser(user));
     }
 
+    /// <summary>Xác thực đăng nhập và cấp JWT Token cho người dùng hệ thống.</summary>
     public async Task<Result<LoginResponse>> AuthenticateAsync(
         LoginRequest request,
         CancellationToken ct = default)
@@ -111,6 +113,7 @@ public sealed class ReportingService(ReportingDbContext dbContext) : IReportingS
             MapUser(user)));
     }
 
+    /// <summary>Lấy danh sách tài khoản vận hành (có thể lọc theo phòng ban).</summary>
     public async Task<IReadOnlyList<AppUserResponse>> GetUsersAsync(
         string? role = null,
         CancellationToken ct = default)
@@ -126,6 +129,7 @@ public sealed class ReportingService(ReportingDbContext dbContext) : IReportingS
         return users.Select(MapUser).ToList();
     }
 
+    /// <summary>Lấy bảng tổng hợp chuyên cần & an ninh theo ngày (hỗ trợ cô lập theo phòng ban).</summary>
     public async Task<IReadOnlyList<DailyDepartmentSummaryDto>> GetDailySummariesAsync(
         DateOnly? date = null,
         Guid? departmentId = null,
@@ -143,6 +147,7 @@ public sealed class ReportingService(ReportingDbContext dbContext) : IReportingS
         return items.Select(MapSummary).ToList();
     }
 
+    /// <summary>Tổng hợp báo cáo tháng theo phòng ban (công có mặt, đi muộn, vắng, rời chỗ, cảnh báo an ninh).</summary>
     public async Task<MonthlyDepartmentReportDto> GetMonthlyReportAsync(
         int year,
         int month,
@@ -182,6 +187,7 @@ public sealed class ReportingService(ReportingDbContext dbContext) : IReportingS
             TotalRevokedManDays: dtos.Sum(x => x.RevokedCount));
     }
 
+    /// <summary>Tổng hợp báo cáo tuần theo phòng ban.</summary>
     public async Task<WeeklyDepartmentReportDto> GetWeeklyReportAsync(
         DateOnly? date = null,
         Guid? departmentId = null,
@@ -228,6 +234,7 @@ public sealed class ReportingService(ReportingDbContext dbContext) : IReportingS
             TotalRevokedManDays: dtos.Sum(x => x.RevokedCount));
     }
 
+    /// <summary>Kết xuất báo cáo tháng ra tệp CSV (hỗ trợ BOM UTF-8 để mở đúng tiếng Việt trên Excel).</summary>
     public async Task<byte[]> ExportMonthlyReportCsvAsync(
         int year,
         int month,
@@ -303,6 +310,7 @@ public sealed class ReportingService(ReportingDbContext dbContext) : IReportingS
             TokenExpirySeconds);
     }
 
+    /// <summary>Tra cứu họ tên hiển thị của tài khoản hệ thống theo UserId (IUserLookupContract).</summary>
     public async Task<string?> GetUserFullNameAsync(Guid userId, CancellationToken cancellationToken = default)
     {
         return await dbContext.Users

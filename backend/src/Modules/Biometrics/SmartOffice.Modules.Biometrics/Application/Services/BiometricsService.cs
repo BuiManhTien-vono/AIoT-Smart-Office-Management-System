@@ -20,6 +20,7 @@ public sealed class BiometricsService(
 {
     public const int DefaultPresignedExpiryMinutes = 15;
 
+    /// <summary>Tạo mới phòng ban sau khi kiểm tra trùng mã phòng ban.</summary>
     public async Task<Result<DepartmentResponse>> CreateDepartmentAsync(
         CreateDepartmentRequest request,
         CancellationToken ct = default)
@@ -50,6 +51,7 @@ public sealed class BiometricsService(
             department.CreatedAt));
     }
 
+    /// <summary>Lấy danh sách toàn bộ phòng ban kèm số lượng nhân viên.</summary>
     public async Task<IReadOnlyList<DepartmentResponse>> GetDepartmentsAsync(CancellationToken ct = default)
     {
         return await dbContext.Departments
@@ -63,6 +65,7 @@ public sealed class BiometricsService(
             .ToListAsync(ct);
     }
 
+    /// <summary>Tạo mới hồ sơ nhân viên, kiểm tra trùng mã NV và phát sự kiện đồng bộ sang Reporting.</summary>
     public async Task<Result<EmployeeResponse>> CreateEmployeeAsync(
         CreateEmployeeRequest request,
         CancellationToken ct = default)
@@ -116,6 +119,7 @@ public sealed class BiometricsService(
         return Result.Success(await MapEmployeeResponseAsync(employee, department.DepartmentCode, 0, ct));
     }
 
+    /// <summary>Lấy danh sách nhân viên (có thể lọc theo phòng ban) kèm URL ảnh đại diện presigned.</summary>
     public async Task<IReadOnlyList<EmployeeResponse>> GetEmployeesAsync(
         Guid? departmentId = null,
         CancellationToken ct = default)
@@ -144,6 +148,7 @@ public sealed class BiometricsService(
         return results;
     }
 
+    /// <summary>Tra cứu chi tiết một nhân viên theo ID.</summary>
     public async Task<Result<EmployeeResponse>> GetEmployeeByIdAsync(Guid id, CancellationToken ct = default)
     {
         var employee = await dbContext.Employees
@@ -166,6 +171,7 @@ public sealed class BiometricsService(
             ct));
     }
 
+    /// <summary>Cập nhật thông tin hồ sơ nhân viên (họ tên, phòng ban, liên hệ, trạng thái hoạt động).</summary>
     public async Task<Result<EmployeeResponse>> UpdateEmployeeAsync(
         Guid id,
         UpdateEmployeeRequest request,
@@ -216,6 +222,7 @@ public sealed class BiometricsService(
             ct));
     }
 
+    /// <summary>Ngưng hoạt động (xóa mềm) nhân viên để chặn chấm công nhưng giữ lại lịch sử.</summary>
     public async Task<Result> DeactivateEmployeeAsync(Guid id, CancellationToken ct = default)
     {
         var employee = await dbContext.Employees.FirstOrDefaultAsync(e => e.Id == id, ct);
@@ -230,6 +237,7 @@ public sealed class BiometricsService(
         return Result.Success();
     }
 
+    /// <summary>Kích hoạt lại nhân viên đã ngưng hoạt động.</summary>
     public async Task<Result> ReactivateEmployeeAsync(Guid id, CancellationToken ct = default)
     {
         var employee = await dbContext.Employees.FirstOrDefaultAsync(e => e.Id == id, ct);
@@ -244,6 +252,7 @@ public sealed class BiometricsService(
         return Result.Success();
     }
 
+    /// <summary>Xóa vĩnh viễn hồ sơ nhân viên và toàn bộ vector sinh trắc học liên quan.</summary>
     public async Task<Result> DeleteEmployeePermanentlyAsync(Guid id, CancellationToken ct = default)
     {
         var employee = await dbContext.Employees
@@ -264,6 +273,7 @@ public sealed class BiometricsService(
         return Result.Success();
     }
 
+    /// <summary>Tải ảnh đại diện nhân viên lên Object Storage (Cloudflare R2/MinIO) và lưu khóa đối tượng.</summary>
     public async Task<Result<BiometricMediaUploadResponse>> UploadEmployeeAvatarAsync(
         Guid employeeId,
         Stream fileStream,
@@ -295,6 +305,7 @@ public sealed class BiometricsService(
             DefaultPresignedExpiryMinutes));
     }
 
+    /// <summary>Tải ảnh mẫu khuôn mặt theo góc mặt (FRONTAL/LEFT/RIGHT) lên Object Storage.</summary>
     public async Task<Result<BiometricMediaUploadResponse>> UploadBiometricSampleImageAsync(
         Guid employeeId,
         string poseLabel,
@@ -328,6 +339,7 @@ public sealed class BiometricsService(
             DefaultPresignedExpiryMinutes));
     }
 
+    /// <summary>Cấp Presigned PUT/GET URL để client tải ảnh mẫu trực tiếp lên Object Storage.</summary>
     public async Task<Result<BiometricMediaUploadResponse>> GetBiometricPresignedUploadUrlAsync(
         Guid employeeId,
         string poseLabel = "FRONTAL",
@@ -358,6 +370,7 @@ public sealed class BiometricsService(
             DefaultPresignedExpiryMinutes));
     }
 
+    /// <summary>Đăng ký vector đặc trưng 512D cho nhân viên, kiểm tra trùng lặp với toàn bộ nhân sự khác (Cosine Similarity).</summary>
     public async Task<Result<BiometricVectorResponse>> RegisterBiometricSampleAsync(
         Guid employeeId,
         RegisterBiometricVectorRequest request,
@@ -390,8 +403,10 @@ public sealed class BiometricsService(
                                   select new { v.EmbeddingVector, e.EmployeeCode, e.FullName })
                                  .ToListAsync(ct);
 
+        // Duyệt toàn bộ vector của nhân viên khác để chặn đăng ký trùng khuôn mặt
         foreach (var other in otherVectors)
         {
+            // Tính độ tương đồng Cosine giữa vector mới và từng vector hiện có trong DB
             var similarity = BiometricMath.CosineSimilarity(request.EmbeddingVector, other.EmbeddingVector);
             if (similarity > BiometricMath.DuplicateThreshold)
             {
@@ -402,10 +417,12 @@ public sealed class BiometricsService(
             }
         }
 
+        // Chuẩn hóa nhãn góc mặt (mặc định FRONTAL nếu client không truyền)
         var normalizedPose = string.IsNullOrWhiteSpace(request.PoseLabel)
             ? "FRONTAL"
             : request.PoseLabel.Trim().ToUpperInvariant();
 
+        // Khóa đối tượng ảnh mẫu trên R2/MinIO (ưu tiên key thật đã upload từ bước trước)
         var sampleKey = string.IsNullOrWhiteSpace(request.SampleImageKey)
             ? $"biometrics/{employee.EmployeeCode.ToLowerInvariant()}/samples/{normalizedPose.ToLowerInvariant()}_{DateTimeOffset.UtcNow:yyyyMMddHHmmss}.jpg"
             : request.SampleImageKey.Trim();
@@ -442,6 +459,7 @@ public sealed class BiometricsService(
             samplePresignedUrl));
     }
 
+    /// <summary>Nhận diện khuôn mặt 1:N bằng Cosine Similarity trên toàn bộ nhân viên đang hoạt động.</summary>
     public async Task<Result<IdentifyFaceResponse>> IdentifyByVectorAsync(
         IdentifyFaceRequest request,
         CancellationToken ct = default)
@@ -497,6 +515,7 @@ public sealed class BiometricsService(
             "UNKNOWN"));
     }
 
+    /// <summary>Lấy danh sách các ảnh mẫu sinh trắc học đã lưu trên R2 của nhân viên kèm Presigned URL.</summary>
     public async Task<Result<IReadOnlyList<BiometricVectorResponse>>> GetEmployeeBiometricSamplesAsync(
         Guid employeeId,
         CancellationToken ct = default)

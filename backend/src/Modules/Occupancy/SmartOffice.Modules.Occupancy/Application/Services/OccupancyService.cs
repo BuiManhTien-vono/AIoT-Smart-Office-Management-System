@@ -46,6 +46,7 @@ public sealed class OccupancyService(
         "GATE_FACE"
     };
 
+    /// <summary>Tạo mới camera giám sát (cổng Kiosk hoặc bàn làm việc) sau khi kiểm tra trùng mã.</summary>
     public async Task<Result<CameraResponse>> CreateCameraAsync(
         CreateCameraRequest request,
         CancellationToken ct = default)
@@ -95,6 +96,7 @@ public sealed class OccupancyService(
         return Result.Success(await MapCameraResponseAsync(camera, ct));
     }
 
+    /// <summary>Cập nhật cấu hình camera (tên, loại, nguồn stream, trạng thái online).</summary>
     public async Task<Result<CameraResponse>> UpdateCameraAsync(
         Guid id,
         UpdateCameraRequest request,
@@ -139,6 +141,7 @@ public sealed class OccupancyService(
         return Result.Success(await MapCameraResponseAsync(camera, ct));
     }
 
+    /// <summary>Xóa camera và toàn bộ cấu hình vùng bàn thuộc camera đó.</summary>
     public async Task<Result<bool>> DeleteCameraAsync(
         Guid id,
         CancellationToken ct = default)
@@ -171,6 +174,7 @@ public sealed class OccupancyService(
         return Result.Success(true);
     }
 
+    /// <summary>Lấy danh sách camera giám sát (có thể lọc theo phòng ban) kèm URL khung hình hiệu chuẩn.</summary>
     public async Task<IReadOnlyList<CameraResponse>> GetCamerasAsync(
         Guid? departmentId = null,
         CancellationToken ct = default)
@@ -191,6 +195,7 @@ public sealed class OccupancyService(
         return results;
     }
 
+    /// <summary>Tải khung hình hiệu chuẩn (Calibration Frame) của camera lên Object Storage để vẽ vùng bàn.</summary>
     public async Task<Result<CalibrationFrameUploadResponse>> UploadCalibrationFrameAsync(
         Guid cameraId,
         Stream fileStream,
@@ -221,6 +226,7 @@ public sealed class OccupancyService(
             expiryMinutes));
     }
 
+    /// <summary>Tạo mới vị trí bàn làm việc / vùng cấm kèm đa giác chuẩn hóa [0.0, 1.0].</summary>
     public async Task<Result<SeatResponse>> CreateSeatAsync(
         CreateSeatRequest request,
         CancellationToken ct = default)
@@ -286,6 +292,7 @@ public sealed class OccupancyService(
         return Result.Success(MapSeatResponse(seat, request.PolygonPoints, assignedEmployee));
     }
 
+    /// <summary>Xóa vị trí bàn làm việc khỏi sơ đồ.</summary>
     public async Task<Result<bool>> DeleteSeatAsync(
         Guid seatId,
         CancellationToken ct = default)
@@ -309,6 +316,7 @@ public sealed class OccupancyService(
         return Result.Success(true);
     }
 
+    /// <summary>Cập nhật tọa độ đa giác, nhân viên phụ trách hoặc loại vùng của một bàn làm việc.</summary>
     public async Task<Result<SeatResponse>> UpdateSeatPolygonAsync(
         Guid seatId,
         UpdateSeatPolygonRequest request,
@@ -359,6 +367,7 @@ public sealed class OccupancyService(
         return Result.Success(MapSeatResponse(seat, request.PolygonPoints, assignedEmployee));
     }
 
+    /// <summary>Lấy danh sách bàn làm việc (lọc theo phòng ban, camera, nhân viên hoặc từ khóa tìm kiếm) kèm trạng thái nghỉ trưa.</summary>
     public async Task<IReadOnlyList<SeatResponse>> GetSeatsAsync(
         Guid? departmentId = null,
         Guid? cameraId = null,
@@ -433,6 +442,7 @@ public sealed class OccupancyService(
         return results;
     }
 
+    /// <summary>Cung cấp cấu hình vùng bàn chuẩn hóa [0.0, 1.0] cho AI Service theo mã camera.</summary>
     public async Task<Result<CameraZoneConfigResponse>> GetCameraZoneConfigAsync(
         string cameraCode,
         CancellationToken ct = default)
@@ -476,6 +486,7 @@ public sealed class OccupancyService(
             zones));
     }
 
+    /// <summary>Đồng bộ trạng thái hiện diện từ AI Service qua FSM (Anti-Flicker, Lunchtime Mute, Night Guard Mức 1/2/3) và phát Event.</summary>
     public async Task<Result<OccupancyStateSyncResponse>> SyncOccupancyStateAsync(
         OccupancyStateSyncRequest request,
         CancellationToken ct = default)
@@ -566,11 +577,13 @@ public sealed class OccupancyService(
                 SeatProlongedAlertEmitted[seat.Id] = false;
             }
 
+            // Lấy khung giờ nghỉ trưa của nhân viên gán tại bàn (nếu có ca không nghỉ trưa thì hasLunchBreak = false)
             var (hasShift, lunchStart, lunchEnd) = await workScheduleLookup.GetEmployeeLunchWindowAsync(
                 seat.AssignedEmployeeId,
                 ct);
             bool hasLunchBreak = !hasShift || (lunchStart.HasValue && lunchEnd.HasValue);
 
+            // Đóng gói ngữ cảnh đánh giá FSM cho vị trí bàn hiện tại
             var evalContext = new SeatStateMachine.StateEvaluationContext(
                 CurrentState: effectiveCurrentState,
                 StateUpdatedAtUtc: seat.StateUpdatedAt,
@@ -700,11 +713,13 @@ public sealed class OccupancyService(
                 // Kiểm tra Cảnh báo An ninh Chỗ ngồi khi nhân viên vừa bắt đầu hiện diện (FSM chuyển sang PRESENT)
                 if (outcome.NewState == SeatStateMachine.StatePresent && !hasApprovedExemption)
                 {
+                    // Kiểm tra xem thời điểm hiện tại có đang trong chế độ Trực đêm (19:00-06:30 UTC+7, cuối tuần, ngày lễ)
                     bool isNightGuard = nightGuardLookup is not null &&
                                         await nightGuardLookup.IsNightGuardActiveAsync(capturedAtUtc, ct);
 
                     if (isNightGuard)
                     {
+                        // Nhánh Night Guard: nhận diện được nhân viên -> kiểm tra OT (Mức 1 hoặc Mức 2); không nhận diện được -> Mức 3
                         if (obs.DetectedEmployeeId.HasValue)
                         {
                             var detectedEmpId = obs.DetectedEmployeeId.Value;
@@ -916,6 +931,7 @@ public sealed class OccupancyService(
             transitionResults));
     }
 
+    /// <summary>Lấy nhật ký chuyển trạng thái chỗ ngồi gần nhất.</summary>
     public async Task<IReadOnlyList<SeatOccupancyLogResponse>> GetOccupancyLogsAsync(
         Guid? seatId = null,
         int limit = 50,
@@ -1019,6 +1035,7 @@ public sealed class OccupancyService(
             isLunchMuted);
     }
 
+    /// <summary>Đưa toàn bộ bàn thuộc một camera về trạng thái EMPTY và phát SignalR.</summary>
     public async Task<Result<int>> ResetCameraSeatsAsync(string cameraCode, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(cameraCode))
@@ -1098,6 +1115,7 @@ public sealed class OccupancyService(
         return Result.Success(resetCount);
     }
 
+    /// <summary>Thực hiện thao tác hàng loạt trên nhiều bàn (đổi trạng thái, hủy gán nhân viên, đổi loại vùng, xóa).</summary>
     public async Task<Result<BatchSeatActionResult>> BatchUpdateSeatsAsync(
         BatchSeatActionRequest request,
         CancellationToken ct = default)

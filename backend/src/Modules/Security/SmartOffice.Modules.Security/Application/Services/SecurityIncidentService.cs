@@ -54,6 +54,7 @@ public sealed class SecurityIncidentService(
     public static readonly TimeOnly NightGuardStart = new(19, 0);
     public static readonly TimeOnly NightGuardEnd = new(6, 30);
 
+    /// <summary>Kiểm tra trạng thái chế độ Trực đêm (Night Guard: 19:00-06:30 UTC+7 hoặc cuối tuần).</summary>
     public NightGuardStatusResponse CheckNightGuardStatus(DateTimeOffset? checkTimeUtc = null)
     {
         var now = checkTimeUtc ?? DateTimeOffset.UtcNow;
@@ -83,6 +84,7 @@ public sealed class SecurityIncidentService(
             $"Đang trong khung giờ làm việc ban ngày ({timeOfDay:HH:mm} UTC+7).");
     }
 
+    /// <summary>Kiểm tra trạng thái Trực đêm bất đồng bộ, có xét thêm bảng Ngày lễ quốc gia/công ty.</summary>
     public async Task<NightGuardStatusResponse> CheckNightGuardStatusAsync(
         DateTimeOffset? checkTimeUtc = null,
         CancellationToken ct = default)
@@ -101,12 +103,14 @@ public sealed class SecurityIncidentService(
         return CheckNightGuardStatus(now);
     }
 
+    /// <summary>Kiểm tra một ngày bất kỳ có phải ngày lễ/nghỉ công ty hay không (IHolidayLookupContract).</summary>
     public async Task<bool> IsHolidayAsync(DateOnly date, CancellationToken cancellationToken = default)
     {
         var holiday = await FindMatchingHolidayAsync(date, cancellationToken);
         return holiday is not null;
     }
 
+    /// <summary>Kiểm tra nhanh Night Guard có đang bật tại thời điểm chỉ định hay không (INightGuardLookupContract).</summary>
     public async Task<bool> IsNightGuardActiveAsync(
         DateTimeOffset? checkTimeUtc = null,
         CancellationToken cancellationToken = default)
@@ -115,6 +119,7 @@ public sealed class SecurityIncidentService(
         return status.IsNightGuardActive;
     }
 
+    /// <summary>Lấy danh sách ngày lễ đang cấu hình trong hệ thống.</summary>
     public async Task<IReadOnlyList<PublicHolidayResponse>> GetHolidaysAsync(CancellationToken ct = default)
     {
         var items = await dbContext.PublicHolidays
@@ -127,6 +132,7 @@ public sealed class SecurityIncidentService(
             .ToList();
     }
 
+    /// <summary>Thêm ngày lễ hoặc ngày nghỉ công ty mới (hỗ trợ lặp lại hàng năm).</summary>
     public async Task<Result<PublicHolidayResponse>> CreateHolidayAsync(
         CreatePublicHolidayRequest request,
         CancellationToken ct = default)
@@ -157,6 +163,7 @@ public sealed class SecurityIncidentService(
             entity.CreatedAt));
     }
 
+    /// <summary>Xóa một ngày lễ khỏi cấu hình Night Guard.</summary>
     public async Task<Result<bool>> DeleteHolidayAsync(Guid holidayId, CancellationToken ct = default)
     {
         var entity = await dbContext.PublicHolidays.FirstOrDefaultAsync(x => x.Id == holidayId, ct);
@@ -180,6 +187,7 @@ public sealed class SecurityIncidentService(
                 ct);
     }
 
+    /// <summary>Đánh giá sự cố theo cây quyết định 3 mức (LEVEL_1_OT, LEVEL_2_UNAUTH, LEVEL_3_BREACH, SPOOFING_ATTEMPT), lưu DB và phát Integration Event.</summary>
     public async Task<Result<SecurityIncidentResponse>> EvaluateAndRecordDetectionAsync(
         EvaluateNightGuardDetectionRequest request,
         CancellationToken ct = default)
@@ -432,6 +440,7 @@ public sealed class SecurityIncidentService(
         return Result.Success(await MapIncidentResponseAsync(incident, employee, actionSummary, ct));
     }
 
+    /// <summary>Tải lên tệp bằng chứng sự cố (ảnh SNAPSHOT hoặc video VIDEO_CLIP 10s) lên Object Storage.</summary>
     public async Task<Result<SecurityEvidenceUploadResponse>> UploadIncidentEvidenceAsync(
         Guid incidentId,
         string evidenceType,
@@ -508,6 +517,7 @@ public sealed class SecurityIncidentService(
             DefaultPresignedExpiryMinutes));
     }
 
+    /// <summary>Lấy dữ liệu byte ảnh chụp hiện trường của sự cố (ưu tiên file local, fallback sang R2 hoặc ảnh SVG).</summary>
     public async Task<Result<(byte[] Bytes, string ContentType)>> GetIncidentSnapshotBytesAsync(
         Guid incidentId,
         CancellationToken ct = default)
@@ -584,6 +594,7 @@ public sealed class SecurityIncidentService(
         return Result.Success((svgBytes, "image/svg+xml"));
     }
 
+    /// <summary>Đóng biên bản sự cố (ACKNOWLEDGED / FALSE_ALARM); nếu là báo động nhầm sẽ sao chép ảnh sang thư mục phản hồi huấn luyện.</summary>
     public async Task<Result<SecurityIncidentResponse>> ResolveIncidentTicketAsync(
         Guid incidentId,
         ResolveSecurityIncidentRequest request,
@@ -622,6 +633,7 @@ public sealed class SecurityIncidentService(
 
         await dbContext.SaveChangesAsync(ct);
 
+        // Nếu nhân viên an ninh đánh dấu Báo động nhầm (FALSE_ALARM), sao chép ảnh hiện trường sang thư mục phản hồi huấn luyện trên R2 (FR-SEC-06)
         if (normalizedStatus == TicketFalseAlarm)
         {
             var feedbackKey = $"training_feedback/false_alarms/incident_{incident.Id:N}.jpg";
@@ -657,6 +669,7 @@ public sealed class SecurityIncidentService(
         return Result.Success(await MapIncidentResponseAsync(incident, emp, summary, ct));
     }
 
+    /// <summary>Lấy danh sách sự cố an ninh (lọc theo trạng thái ticket, mức cảnh báo, loại sự cố).</summary>
     public async Task<IReadOnlyList<SecurityIncidentResponse>> GetIncidentsAsync(
         string? ticketStatus = null,
         string? alertLevel = null,

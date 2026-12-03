@@ -36,23 +36,27 @@ public sealed class OtService(
     /// </summary>
     internal static bool IsWithinOtWindow(OtRegistration reg, DateOnly checkDate, TimeOnly checkTime)
     {
+        // dayOffset = 0 (cùng ngày OtDate) hoặc 1 (ngày hôm sau với ca OT vắt qua nửa đêm)
         int dayOffset = checkDate.DayNumber - reg.OtDate.DayNumber;
         if (dayOffset is < 0 or > 1)
         {
             return false;
         }
 
+        // Quy đổi toàn bộ mốc thời gian về số phút tính từ 00:00 của ngày OtDate (1 ngày = 1440 phút)
         int checkMinute = dayOffset * 1440 + (int)checkTime.ToTimeSpan().TotalMinutes;
         int startMinute = (int)reg.StartTime.ToTimeSpan().TotalMinutes;
         int endMinute = (int)reg.EndTime.ToTimeSpan().TotalMinutes;
         if (reg.EndTime < reg.StartTime)
         {
-            endMinute += 1440; // Ca qua đêm
+            endMinute += 1440; // Ca qua đêm: cộng thêm 24 giờ cho giờ kết thúc
         }
 
+        // Hợp lệ nếu nằm trong [StartTime, EndTime + OtEndGraceMinutes]
         return checkMinute >= startMinute && checkMinute <= endMinute + OtEndGraceMinutes;
     }
 
+    /// <summary>Tạo đơn đăng ký làm thêm giờ (OT) mới cho nhân viên (mặc định PENDING).</summary>
     public async Task<Result<OtRegistrationResponse>> CreateOtRegistrationAsync(
         CreateOtRegistrationRequest request,
         CancellationToken ct = default)
@@ -100,6 +104,7 @@ public sealed class OtService(
         return Result.Success(MapResponse(ot, employee.FullName));
     }
 
+    /// <summary>Phê duyệt hoặc từ chối đơn đăng ký OT (APPROVED / REJECTED).</summary>
     public async Task<Result<OtRegistrationResponse>> UpdateApprovalStatusAsync(
         Guid id,
         UpdateOtApprovalRequest request,
@@ -160,6 +165,7 @@ public sealed class OtService(
         return Result.Success(MapResponse(ot, emp?.FullName ?? ot.EmployeeCode));
     }
 
+    /// <summary>Lấy danh sách đơn đăng ký OT (lọc theo ngày hoặc nhân viên).</summary>
     public async Task<IReadOnlyList<OtRegistrationResponse>> GetOtRegistrationsAsync(
         DateOnly? otDate = null,
         Guid? employeeId = null,
@@ -191,6 +197,7 @@ public sealed class OtService(
         return results;
     }
 
+    /// <summary>Kiểm tra nhân viên có đơn OT đã được duyệt tại thời điểm chỉ định hay không (IOvertimeLookupContract).</summary>
     public async Task<OvertimeLookupResultDto> CheckApprovedOvertimeAsync(
         Guid employeeId,
         DateTimeOffset checkTimeUtc,
