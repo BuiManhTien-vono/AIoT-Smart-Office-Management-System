@@ -23,6 +23,8 @@ from shared.utils.ring_buffer import CircularRingBuffer
 
 router = APIRouter(prefix="/api/v1/occupancy", tags=["Occupancy Monitoring"])
 
+# --- Khởi tạo các thành phần dùng chung ở cấp module ---
+# Pipeline FSM theo dõi trạng thái từng ghế (EMPTY -> PRESENT -> TEMP_AWAY -> PROLONGED_AWAY)
 occupancy_pipeline = OccupancyPipeline(
     seats=settings.occupancy.default_seats,
     away_alert_sec=settings.occupancy.away_alert_seconds,
@@ -32,16 +34,21 @@ occupancy_pipeline = OccupancyPipeline(
     lunch_end=settings.occupancy.lunch_end,
     tz_offset_hours=settings.occupancy.timezone_offset_hours,
 )
+# Client giao tiếp HTTP/Async với Backend .NET để lấy cấu hình vùng và đẩy trạng thái
 backend_client = BackendSyncClient()
+# Bộ quét an ninh ngoài giờ làm việc / ngày nghỉ / lễ
 night_guard_scanner = NightGuardScanner(backend_client=backend_client)
+# Bộ đệm vòng lưu các frame gần nhất nhằm trích xuất clip bằng chứng khi có cảnh báo mức 3
 inference_ring_buffer = CircularRingBuffer(capacity=settings.occupancy.ring_buffer_capacity)
 
 
 class SeatConfigurationRequest(BaseModel):
+    """Payload cấu hình danh sách vùng ghế."""
     seats: List[SeatBox]
 
 
 class SimulatedOccupancyObservation(BaseModel):
+    """Dữ liệu quan sát giả lập cho từng ghế (dùng khi test hoặc đẩy state-sync thủ công)."""
     seat_code: str
     is_occupied: bool
     consecutive_absent_frames: int = 0
@@ -51,6 +58,7 @@ class SimulatedOccupancyObservation(BaseModel):
 
 
 class PushStateSyncRequest(BaseModel):
+    """Payload yêu cầu đồng bộ trạng thái chỗ ngồi lên Backend .NET."""
     camera_code: Optional[str] = None
     frame_sequence: int = 1
     captured_at_utc: Optional[str] = None
@@ -123,6 +131,7 @@ def push_state_sync_to_backend(request: PushStateSyncRequest):
     """
     target_cam = request.camera_code or settings.occupancy.default_camera_code
 
+    # Ưu tiên dùng danh sách quan sát giả lập nếu caller truyền vào; ngược lại lấy state thực tế trong RAM
     if request.observations:
         seat_statuses = [
             {
@@ -165,11 +174,12 @@ def push_state_sync_to_backend(request: PushStateSyncRequest):
         raise HTTPException(status_code=502, detail=str(exc))
 
 
+# Cache singleton cho detector để tránh nạp lại trọng số ONNX/RT-DETR nhiều lần gây tốn RAM/VRAM
 _detector_instance: Optional[Any] = None
 
 
 def get_head_detector():
-    """Lấy hoặc khởi tạo singleton detector HybridOccupancyDetector (SCRFD siêu tốc + RT-DETR)."""
+    """Lấy hoặc khởi tạo lazy singleton detector HybridOccupancyDetector (SCRFD siêu tốc + RT-DETR)."""
     global _detector_instance
     if _detector_instance is None:
         from modules.occupancy.detector import HybridOccupancyDetector
@@ -215,10 +225,13 @@ def detect_preview(
         if frame is None and stream_url:
             s_url = stream_url.strip()
             shot_candidates = []
+            # Nhận diện các cổng phổ biến của app biến điện thoại thành IP Camera để lấy ảnh tĩnh nhanh hơn đọc stream
             if ":8080" in s_url:
+                # IP Webcam (Android) thường cung cấp endpoint /shot.jpg
                 shot_candidates.append(re.sub(r"/video.*$", "/shot.jpg", s_url))
                 shot_candidates.append(s_url.rstrip("/") + "/shot.jpg")
             elif ":4747" in s_url:
+                # DroidCam thường cung cấp endpoint /cam/1/frame.jpg
                 shot_candidates.append(re.sub(r"/video.*$", "/cam/1/frame.jpg", s_url))
                 shot_candidates.append(s_url.rstrip("/") + "/cam/1/frame.jpg")
 
@@ -253,6 +266,7 @@ def detect_preview(
                 detail="Không thể lấy khung hình để suy luận AI. Vui lòng kiểm tra kết nối IP camera hoặc tải file ảnh mẫu."
             )
 
+        # 3. Chạy suy luận phát hiện người/đầu; tạm thời ghi đè ngưỡng tin cậy nếu request yêu cầu rồi khôi phục lại
         detector = get_head_detector()
         old_conf = detector.conf_threshold
         if conf_threshold is not None:
@@ -262,9 +276,11 @@ def detect_preview(
         detections = detector.predict(frame)
         latency_ms = round((time.perf_counter() - t0) * 1000, 1)
 
+        # Khôi phục ngưỡng mặc định để không làm thay đổi cấu hình cho các request khác
         if conf_threshold is not None:
             detector.conf_threshold = old_conf
 
+        # 4. Cập nhật tham số ngưỡng vắng mặt hoặc reset toàn bộ FSM nếu client bật cờ reset_fsm
         if away_alert_sec is not None and away_alert_sec > 0:
             occupancy_pipeline.away_alert_sec = away_alert_sec
 
@@ -278,6 +294,7 @@ def detect_preview(
                 st.occupant_head = None
                 st.is_alert = False
 
+        # 5. Parse danh sách ghế từ client (nếu có) và đồng bộ cấu hình ghế động vào occupancy_pipeline
         seats_data = []
         if seats_json:
             try:
@@ -285,7 +302,6 @@ def detect_preview(
             except Exception:
                 seats_data = []
 
-        # Đồng bộ cấu hình ghế động vào occupancy_pipeline
         current_seat_ids = set()
         for seat in seats_data:
             s_id = str(seat.get("seatCode") or seat.get("id") or "")
@@ -307,6 +323,7 @@ def detect_preview(
                 )
             else:
                 st = occupancy_pipeline.seats_state[s_id]
+                # Nếu nhân viên được gán hoặc vùng đa giác thay đổi, reset FSM để tránh giữ trạng thái cũ sai lệch
                 if st.assigned_employee_id != emp_id or st.normalized_polygon != poly_tuples:
                     st.status = SeatStatus.EMPTY
                     st.away_start_time = None
@@ -324,7 +341,7 @@ def detect_preview(
             for sid in to_remove:
                 occupancy_pipeline.seats_state.pop(sid, None)
 
-        # Chạy máy trạng thái FSM (EMPTY, PRESENT, TEMP_AWAY, PROLONGED_AWAY)
+        # 6. Chạy máy trạng thái FSM (EMPTY, PRESENT, TEMP_AWAY, PROLONGED_AWAY) và tổng hợp dữ liệu trả về
         pipeline_results = occupancy_pipeline.process_frame(
             detections,
             frame_shape=(frame.shape[0], frame.shape[1])
@@ -346,6 +363,7 @@ def detect_preview(
             if res["has_occupant"]:
                 occupied_seat_ids.add(res["seat_id"])
 
+        # Gắn mã ghế khớp với từng detection để frontend vẽ bounding box đúng màu/nhãn
         for det in detections:
             matched_id = None
             for res in pipeline_results:
@@ -361,7 +379,7 @@ def detect_preview(
                 "is_in_zone": matched_id is not None
             })
 
-        # Tự động đẩy đồng bộ trạng thái FSM sang Backend .NET để kích hoạt SignalR thời gian thực
+        # 7. Tự động đẩy đồng bộ trạng thái FSM sang Backend .NET để kích hoạt SignalR thời gian thực
         if sync_backend and backend_client and len(pipeline_results) > 0:
             target_cam = (camera_code or settings.occupancy.default_camera_code).strip().upper()
             prolonged_thresh = int(occupancy_pipeline.away_alert_sec) if occupancy_pipeline.away_alert_sec else None
@@ -376,6 +394,7 @@ def detect_preview(
                 except Exception as enc_err:
                     print(f"[!] Không thể nén ảnh snapshot bàn làm việc: {enc_err}")
 
+            # Gửi ngay lập tức (bỏ qua debounce) nếu có cảnh báo mới hoặc trạng thái ghế vừa đổi
             has_alerts = any(res.get("is_alert") or res.get("status_changed") for res in pipeline_results)
             try:
                 backend_client.submit_occupancy_state_async(
@@ -389,7 +408,7 @@ def detect_preview(
             except Exception as exc:
                 print(f"[!] Lỗi đồng bộ state-sync sang backend: {exc}")
 
-        # Quét chế độ Trực đêm (Night Guard) độc lập khi có người xuất hiện ngoài giờ / ngày nghỉ / lễ
+        # 8. Lưu frame vào ring buffer và quét chế độ Trực đêm (Night Guard) khi phát hiện có người ngoài giờ
         if frame is not None:
             inference_ring_buffer.append(frame)
 
@@ -404,6 +423,7 @@ def detect_preview(
                 None,
             )
 
+            # Callback trích xuất clip ngắn từ ring buffer và tải lên làm bằng chứng khi có sự cố mức 3
             def _upload_infer_level3_clip(inc_id: str, _cam: str) -> None:
                 clip_bytes = inference_ring_buffer.export_clip_bytes(fps=10.0)
                 if clip_bytes:
