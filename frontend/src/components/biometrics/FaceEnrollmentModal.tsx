@@ -1,3 +1,13 @@
+/**
+ * @file FaceEnrollmentModal.tsx
+ * @description Hộp thoại đăng ký bổ sung đa góc khuôn mặt (`FRONTAL`, `LEFT`, `RIGHT`, `UP`, `DOWN`) cho nhân viên đã có hồ sơ.
+ *
+ * Cơ chế hoạt động:
+ * - Cho phép thu thập nhiều mẫu sinh trắc theo từng góc nghiêng (`POSE_OPTIONS`) qua Webcam trực tiếp (quét tự động mỗi `900ms`) hoặc tải tệp ảnh tĩnh.
+ * - Kiểm định độ sắc nét Laplace (`blur_score >= 20`) và sự toàn vẹn của vector ArcFace 512 chiều trước khi cho phép lưu.
+ * - Tự động tải ảnh mẫu lên kho lưu trữ R2/MinIO; nếu góc chụp là chính diện (`FRONTAL`) hoặc nhân viên chưa có ảnh đại diện thì đồng thời cập nhật luôn avatar hồ sơ.
+ */
+
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from '../common/Icon';
 import type { Employee, BiometricPose } from '../../types/biometrics.types';

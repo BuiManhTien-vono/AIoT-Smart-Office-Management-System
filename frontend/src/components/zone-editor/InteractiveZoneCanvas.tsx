@@ -1,3 +1,14 @@
+/**
+ * @file InteractiveZoneCanvas.tsx
+ * @description Bàn vẽ kỹ thuật tương tác (Interactive Polygon Canvas) dùng để khoanh vùng đa giác bàn làm việc / khu vực cấm và chạy thử mô hình AI RT-DETR.
+ *
+ * Kiến trúc toán học & tương tác:
+ * - **Hệ tọa độ chuẩn hóa độc lập độ phân giải (`[0..1]`)**: Toàn bộ đỉnh đa giác được lưu theo tỷ lệ phần trăm kích thước khung hình (`x / width`, `y / height`), đảm bảo khớp chính xác dù hiển thị trên màn hình nhỏ hay luồng camera Full HD.
+ * - **Công thức Dây giày (`calculateShoelaceArea` — Shoelace Formula)**: Tính diện tích mặt phẳng đa giác để ngăn người dùng lưu các vùng suy biến (các điểm thẳng hàng hoặc diện tích quá nhỏ).
+ * - **Thuật toán Bắn tia (`isPointInPolygon` — Ray Casting)**: Xác định click chuột chọn lại các vùng ghế đã lưu trên mặt phẳng Canvas.
+ * - **Mô phỏng Máy trạng thái 4 bậc (`seatFsmMapRef`)**: Đồng bộ kết quả suy luận trực tiếp từ Python AI (`EMPTY` -> `PRESENT` -> `TEMP_AWAY` -> `PROLONGED_AWAY`) ngay trong lúc hiệu chuẩn góc máy, kèm hệ thống phím tắt nhanh (`u` hoàn tác đỉnh, `r` xóa vẽ lại, `n` chốt đa giác, `Space` chạy thử AI, `Esc` hủy).
+ */
+
 import { useEffect, useRef, useState, useCallback } from 'react'
 import {
   ArrowCounterClockwise,
@@ -32,6 +43,10 @@ interface Props {
   isReadOnly?: boolean
 }
 
+/**
+ * Tính diện tích đa giác chuẩn hóa bằng Công thức Dây giày Gauss (Shoelace Formula):
+ * `Area = 0.5 * |Σ (x_i * y_{i+1} - x_{i+1} * y_i)|`.
+ */
 function calculateShoelaceArea(points: PolygonPoint[]): number {
   if (points.length < 3) return 0
   let sum = 0
@@ -44,6 +59,7 @@ function calculateShoelaceArea(points: PolygonPoint[]): number {
   return Math.abs(sum) * 0.5
 }
 
+/** Kiểm tra điểm `(px, py)` có nằm bên trong đa giác `polygon` bằng thuật toán bắn tia ngang (Ray-Casting). */
 function isPointInPolygon(px: number, py: number, polygon: PolygonPoint[]): boolean {
   if (!polygon || polygon.length < 3) return false
   let inside = false
@@ -125,6 +141,10 @@ export function InteractiveZoneCanvas({
     hasOccupant: boolean
   }>>(new Map())
 
+  /**
+   * Đồng bộ bảng trạng thái FSM cục bộ từ phản hồi suy luận AI (`DetectPreviewResponse`).
+   * Nếu API trả về `seat_states` chi tiết từ AI Worker thì ưu tiên sử dụng; ngược lại tự tính thời gian rời ghế (`awayDurationSec`) dựa trên `awayThresholdSecRef`.
+   */
   const updateFsmStateFromAi = useCallback((res: DetectPreviewResponse) => {
     const now = Date.now()
     if (res.seat_states && res.seat_states.length > 0) {

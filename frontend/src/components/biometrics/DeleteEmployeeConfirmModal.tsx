@@ -1,3 +1,13 @@
+/**
+ * @file DeleteEmployeeConfirmModal.tsx
+ * @description Hộp thoại xác nhận hai cấp độ khi ngừng sử dụng hoặc xóa hồ sơ nhân sự.
+ *
+ * Phân biệt rõ tác động dữ liệu để tránh mất lịch sử ngoài ý muốn:
+ * 1. **Ngưng hoạt động (`deactivate` — Khuyến nghị)**: Khóa mềm tài khoản, ngừng nhận diện tại cổng/bàn làm việc nhưng bảo toàn lịch sử chấm công và vector sinh trắc.
+ * 2. **Xóa vĩnh viễn (`permanent`)**: Xóa cứng bản ghi nhân sự cùng toàn bộ vector khuôn mặt khỏi PostgreSQL (`pgvector`).
+ * 3. Nếu nhân viên đang ở trạng thái ngưng hoạt động, cung cấp thêm nút khôi phục nhanh (`handleReactivateQuick`) ngay trong hộp thoại.
+ */
+
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from '../common/Icon';
 import type { Employee } from '../../types/biometrics.types';

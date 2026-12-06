@@ -1,3 +1,14 @@
+/**
+ * @file signalrService.ts
+ * @description Dịch vụ kết nối WebSocket thời gian thực qua Microsoft SignalR tới `OccupancyHub` của Backend .NET.
+ *
+ * Kiến trúc hoạt động:
+ * - Duy trì một kết nối đơn bản (Singleton `signalrService`) dùng chung cho mọi trang (Sơ đồ chỗ ngồi, Chấm công, SOC An ninh, Tổng quan).
+ * - Tự động nhận diện môi trường chạy qua cổng Nginx Gateway (cổng 80 / đường dẫn tương đối `/hubs/occupancy`) hoặc kết nối thẳng tới cổng Backend dev (`5155`).
+ * - Hỗ trợ tự động kết nối lại theo bậc thang trễ `[0ms, 2s, 5s, 10s, 30s]` khi mạng chập chờn.
+ * - Triển khai mô hình Pub/Sub bằng `Set` listener cho 5 nhóm sự kiện nghiệp vụ và trạng thái đường truyền; mỗi hàm đăng ký trả về hàm dọn dẹp (`unsubscribe`) dùng trực tiếp trong `useEffect`.
+ */
+
 import {
   HubConnection,
   HubConnectionBuilder,
@@ -13,6 +24,11 @@ import type {
 const configuredBase = (import.meta.env.VITE_BACKEND_API_URL || 'http://localhost:5155').replace(/\/+$/, '')
 const backendBase = configuredBase.replace(/\/api\/v1$/i, '')
 
+/**
+ * Xác định URL kết nối tới SignalR Hub tùy theo môi trường triển khai:
+ * - Khi truy cập qua cổng chuẩn HTTP (Nginx Reverse Proxy cổng 80), dùng đường dẫn tương đối `/hubs/occupancy` để đi qua cùng origin.
+ * - Khi chạy Vite dev server (ví dụ cổng 5173/3000), trỏ trực tiếp sang `backendBase` để tránh lỗi định tuyến proxy.
+ */
 function resolveHubUrl(): string {
   if (typeof window !== 'undefined' && (window.location.port === '' || window.location.port === '80')) {
     return '/hubs/occupancy'
@@ -25,6 +41,7 @@ export type SeatStateListener = (event: SeatStateChangedEvent) => void
 export type ProlongedAbsenceListener = (event: ProlongedAbsenceAlertEvent) => void
 export type WrongSeatListener = (event: WrongSeatAlertEvent) => void
 
+/** Sự kiện đẩy tức thời khi có nhân viên quẹt mặt qua cổng hoặc hệ thống chốt vắng mặt. */
 export interface AttendanceRecordedEvent {
   eventId: string
   occurredOnUtc: string
@@ -41,6 +58,7 @@ export interface AttendanceRecordedEvent {
 }
 export type AttendanceRecordedListener = (event: AttendanceRecordedEvent) => void
 
+/** Sự kiện đẩy tức thời khi phát hiện xâm nhập ngoài giờ hoặc sự cố an ninh trên camera SOC. */
 export interface SecurityAlertEvent {
   eventId: string
   occurredOnUtc: string
@@ -57,6 +75,9 @@ export interface SecurityAlertEvent {
 }
 export type SecurityAlertListener = (event: SecurityAlertEvent) => void
 
+/**
+ * Lớp quản lý vòng đời kết nối SignalR, đăng ký nhóm phòng ban (Hub Groups) và phân phối sự kiện thời gian thực.
+ */
 export class OccupancySignalRService {
   private connection: HubConnection | null = null
   private stateListeners = new Set<ConnectionStateListener>()
@@ -67,10 +88,15 @@ export class OccupancySignalRService {
   private securityAlertListeners = new Set<SecurityAlertListener>()
   private activeToken: string | null = null
 
+  /** Trả về trạng thái kết nối hiện tại của Hub (`Connected`, `Connecting`, `Reconnecting`, `Disconnected`). */
   public getConnectionState(): HubConnectionState {
     return this.connection?.state ?? HubConnectionState.Disconnected
   }
 
+  /**
+   * Khởi tạo và mở kết nối tới `OccupancyHub` nếu chưa kết nối.
+   * An toàn khi nhiều component gọi đồng thời (idempotent khi đang `Connected` hoặc `Connecting`).
+   */
   public async start(token?: string): Promise<void> {
     if (token) {
       this.activeToken = token
@@ -171,12 +197,13 @@ export class OccupancySignalRService {
     }
   }
 
+  /** Ngắt kết nối chủ động khỏi SignalR Hub (dùng khi người dùng đăng xuất). */
   public async stop(): Promise<void> {
     if (this.connection) {
       try {
         await this.connection.stop()
       } catch {
-        // Ignored on teardown
+        // Bỏ qua lỗi đóng socket khi teardown phiên
       } finally {
         this.connection = null
         this.notifyState(HubConnectionState.Disconnected)
@@ -184,6 +211,7 @@ export class OccupancySignalRService {
     }
   }
 
+  /** Tham gia kênh nhận thông báo giới hạn riêng cho một phòng ban cụ thể (`DEPT_LEAD` hoặc bộ lọc phòng ban). */
   public async joinDepartmentGroup(departmentId: string): Promise<void> {
     if (this.connection && this.connection.state === HubConnectionState.Connected) {
       try {
@@ -194,6 +222,7 @@ export class OccupancySignalRService {
     }
   }
 
+  /** Rời khỏi kênh thông báo của phòng ban trước đó khi người dùng chuyển bộ lọc. */
   public async leaveDepartmentGroup(departmentId: string): Promise<void> {
     if (this.connection && this.connection.state === HubConnectionState.Connected) {
       try {
@@ -204,6 +233,7 @@ export class OccupancySignalRService {
     }
   }
 
+  /** Đăng ký nhận luồng sự kiện tổng quan toàn công ty (dành cho `ADMIN`, `HR`, `SECURITY`). */
   public async joinOverviewGroup(role: string = 'ADMIN'): Promise<void> {
     if (this.connection && this.connection.state === HubConnectionState.Connected) {
       try {
@@ -214,37 +244,44 @@ export class OccupancySignalRService {
     }
   }
 
+  /** Đăng ký theo dõi sự thay đổi trạng thái đường truyền; phát ngay trạng thái hiện tại khi vừa đăng ký. */
   public onConnectionState(listener: ConnectionStateListener): () => void {
     this.stateListeners.add(listener)
     listener(this.getConnectionState())
     return () => this.stateListeners.delete(listener)
   }
 
+  /** Đăng ký nhận sự kiện thay đổi trạng thái bàn làm việc (`EMPTY` / `OCCUPIED` / `AWAY`). */
   public onSeatStateChanged(listener: SeatStateListener): () => void {
     this.seatStateListeners.add(listener)
     return () => this.seatStateListeners.delete(listener)
   }
 
+  /** Đăng ký nhận cảnh báo nhân viên rời vị trí quá ngưỡng thời gian quy định (`AWAY` kéo dài). */
   public onProlongedAbsence(listener: ProlongedAbsenceListener): () => void {
     this.prolongedAbsenceListeners.add(listener)
     return () => this.prolongedAbsenceListeners.delete(listener)
   }
 
+  /** Đăng ký nhận cảnh báo ngồi nhầm chỗ so với bàn được phân công. */
   public onWrongSeat(listener: WrongSeatListener): () => void {
     this.wrongSeatListeners.add(listener)
     return () => this.wrongSeatListeners.delete(listener)
   }
 
+  /** Đăng ký nhận sự kiện bản ghi chấm công mới phát sinh trong ngày. */
   public onAttendanceRecorded(listener: AttendanceRecordedListener): () => void {
     this.attendanceRecordedListeners.add(listener)
     return () => this.attendanceRecordedListeners.delete(listener)
   }
 
+  /** Đăng ký nhận cảnh báo an ninh tức thời từ hệ thống camera trực đêm. */
   public onSecurityAlert(listener: SecurityAlertListener): () => void {
     this.securityAlertListeners.add(listener)
     return () => this.securityAlertListeners.delete(listener)
   }
 
+  /** Phát thông báo trạng thái kết nối tới toàn bộ listener, cô lập lỗi từng callback để không làm đứt chuỗi. */
   private notifyState(state: HubConnectionState): void {
     this.stateListeners.forEach(listener => {
       try {

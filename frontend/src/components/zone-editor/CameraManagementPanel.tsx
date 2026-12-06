@@ -1,3 +1,13 @@
+/**
+ * @file CameraManagementPanel.tsx
+ * @description Thanh bên quản lý danh sách thiết bị Camera giám sát (CRUD Camera & Tải ảnh nền hiệu chuẩn góc máy).
+ *
+ * Đặc điểm kỹ thuật:
+ * - Phân loại camera theo mục đích (`DESK` — Giám sát bàn làm việc, `LOBBY` — Cổng sảnh nhận diện).
+ * - Khi người dùng chọn tệp ảnh nền hiệu chuẩn (`handleFileUpload`), tạo ngay `URL.createObjectURL` để hiển thị tức thì trên Canvas (Optimistic Preview) trong lúc tải bất đồng bộ lên R2/MinIO.
+ * - Kết xuất các hộp thoại Thêm / Sửa / Xóa camera qua `createPortal(..., document.body)` để không bị cắt bởi `overflow` của thanh bên.
+ */
+
 import { useState, useRef, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import type { ChangeEvent, FormEvent } from 'react'
@@ -28,6 +38,7 @@ interface Props {
   loading?: boolean
 }
 
+/** Tự động bổ sung đường dẫn `/video` cho địa chỉ IP Webcam (`:8080`) hoặc DroidCam (`:4747`) khi quản trị viên dán URL gốc. */
 function normalizeCameraStreamSource(src: string): string {
   const s = src.trim()
   if (!s) return ''

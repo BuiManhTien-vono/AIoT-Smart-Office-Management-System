@@ -1,3 +1,11 @@
+/**
+ * @file LiveCameraGrid.tsx
+ * @description Chế độ xem lưới tổng quan toàn bộ Camera (`LiveGrid`) bên trong phân hệ Thiết lập Vùng nhận diện.
+ *
+ * Tự động chia cột linh hoạt (`1`, `2x2`, hoặc `3x3` tùy số lượng thiết bị), vẽ lớp phủ thu nhỏ (`640x360`) các đa giác bàn hiện có theo màu trạng thái FSM,
+ * và cho phép nhấp đúp (`onDoubleClick`) hoặc bấm nút "Hiệu chuẩn" để phóng to một camera vào bàn vẽ chi tiết `InteractiveZoneCanvas`.
+ */
+
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowsOutSimple,

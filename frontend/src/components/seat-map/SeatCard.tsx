@@ -1,3 +1,13 @@
+/**
+ * @file SeatCard.tsx
+ * @description Thẻ hiển thị trạng thái thời gian thực của một vị trí bàn làm việc hoặc vùng an ninh trên sơ đồ lưới.
+ *
+ * Logic hiển thị thông minh:
+ * - Khi bàn rơi vào trạng thái `TEMP_AWAY` hoặc `PROLONGED_AWAY`, tự khởi chạy bộ đếm giây cục bộ (`setInterval` 1s) tính từ mốc `stateUpdatedAt` để hiển thị thời gian rời ghế trực quan từng giây.
+ * - Phát hiện khung giờ nghỉ trưa văn phòng (`12:00 – 13:30`) thông qua `isLunchTime()` để hiển thị trạng thái đóng băng nghỉ trưa (`seat-card-lunch`) cho các ghế trống.
+ * - Sinh chữ cái viết tắt 2 âm tiết cuối của tên tiếng Việt (`initials`) làm avatar đại diện gọn nhẹ.
+ */
+
 import { useState, useEffect } from 'react'
 import {
   Armchair,

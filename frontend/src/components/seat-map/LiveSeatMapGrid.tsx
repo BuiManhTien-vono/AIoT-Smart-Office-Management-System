@@ -1,3 +1,11 @@
+/**
+ * @file LiveSeatMapGrid.tsx
+ * @description Màn hình lưới sơ đồ chỗ ngồi thời gian thực kèm dải thống kê KPI nhanh và bộ lọc đa tiêu chí.
+ *
+ * Tách biệt số lượng bàn làm việc tiêu chuẩn (`workDesks`) khỏi vùng hạn chế an ninh (`RESTRICTED_ZONE`) khi tính tỷ lệ lấp đầy (`occupancyRate`),
+ * hỗ trợ lọc kết hợp theo chip trạng thái (`PRESENT`, `TEMP_AWAY`, `PROLONGED_AWAY`, `EMPTY`, `RESTRICTED`) và ô tìm kiếm tức thời theo mã/tên bàn hoặc nhân sự.
+ */
+
 import { useState, useMemo } from 'react'
 import {
   MagnifyingGlass,

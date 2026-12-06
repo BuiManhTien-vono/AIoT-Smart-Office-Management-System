@@ -1,3 +1,11 @@
+/**
+ * @file ShiftManagementModal.tsx
+ * @description Hộp thoại quản lý danh mục Ca làm việc (xem danh sách ca hiện hành và mở biểu mẫu tạo ca mới).
+ *
+ * Cho phép thiết lập mã ca viết hoa (`CA_HC`, `CA_SANG`...), khung giờ bắt đầu/kết thúc định dạng `HH:mm:ss`,
+ * số phút ân hạn đi muộn (`graceMinutes`), khoảng nghỉ trưa được khấu trừ khi tính công và cờ đánh dấu ca mặc định toàn công ty.
+ */
+
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from '../common/Icon';
 import type { Shift, CreateShiftInput } from '../../types/attendance.types';
@@ -342,7 +350,7 @@ export function ShiftManagementModal({ isOpen, onClose, token }: ShiftManagement
           </form>
         )}
 
-        {/* Existing shifts list */}
+        {/* Bảng danh sách các ca làm việc đang được áp dụng trong hệ thống */}
         <div className="table-wrap">
           {loading ? (
             <div className="empty-state">

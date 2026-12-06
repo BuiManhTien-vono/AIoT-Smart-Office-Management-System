@@ -1,7 +1,18 @@
+/**
+ * @file authService.ts
+ * @description Dịch vụ xác thực người dùng, chuyển đổi nhanh tài khoản Demo RBAC và quản trị tài khoản hệ thống.
+ *
+ * Bao gồm:
+ * - Đăng nhập chuẩn qua endpoint `POST /api/v1/reporting/auth/login`.
+ * - Bộ 4 cấu hình vai trò mẫu (`ADMIN`, `HR`, `DEPT_LEAD`, `SECURITY`) phục vụ kiểm thử phân quyền nhanh kèm cơ chế dự phòng ngoại tuyến khi Backend chưa khởi chạy.
+ * - Các hàm tra cứu/tạo mới tài khoản đăng nhập và danh mục phòng ban dùng trong màn hình Quản trị hệ thống.
+ */
+
 import { apiRequest } from './apiClient'
 import { roles } from '../types/auth.types'
 import type { AppUser, CreateUserInput, Department, Role, Session } from '../types/auth.types'
 
+/** Cấu trúc phản hồi đăng nhập từ module Reporting/Identity của Backend .NET. */
 interface LoginResponse {
   accessToken: string
   tokenType: string
@@ -9,6 +20,14 @@ interface LoginResponse {
   user: AppUser
 }
 
+/**
+ * Xác thực tên đăng nhập và mật khẩu với Backend .NET và quy đổi thời gian sống sang mốc `expiresAt` (ms).
+ *
+ * @param username Tên tài khoản đăng nhập (sẽ tự động cắt khoảng trắng đầu/cuối).
+ * @param password Mật khẩu thô người dùng nhập.
+ * @param signal Tín hiệu hủy request nếu form đăng nhập bị đóng.
+ * @returns Phiên đăng nhập hợp lệ chứa JWT `accessToken` và thông tin `AppUser`.
+ */
 export async function authenticate(username: string, password: string, signal?: AbortSignal): Promise<Session> {
   const response = await apiRequest<LoginResponse>('reporting/auth/login', {
     method: 'POST',
@@ -22,6 +41,7 @@ export async function authenticate(username: string, password: string, signal?: 
   return { accessToken: response.accessToken, user: response.user, expiresAt: Date.now() + response.expiresInSeconds * 1000 }
 }
 
+/** Siêu dữ liệu mô tả một thẻ chọn nhanh vai trò Demo trên trang Đăng nhập. */
 export interface DemoAccount {
   role: Role
   key: string
@@ -35,6 +55,7 @@ export interface DemoAccount {
   iconName: 'overview' | 'users' | 'office' | 'camera'
 }
 
+/** Danh sách 4 tài khoản mẫu đại diện cho 4 nhóm quyền RBAC cốt lõi trong Smart Office. */
 export const demoAccounts: DemoAccount[] = [
   {
     role: 'ADMIN',
@@ -86,6 +107,11 @@ export const demoAccounts: DemoAccount[] = [
   },
 ]
 
+/**
+ * Đăng nhập nhanh theo vai trò được chọn trên giao diện Demo.
+ * Ưu tiên gọi API thật bằng tài khoản cấu hình trong `.env` (hoặc tài khoản mặc định);
+ * nếu Backend chưa sẵn sàng, tự sinh phiên giả lập kéo dài 8 giờ khớp cấu trúc JWT để kiểm thử giao diện và ma trận phân quyền RBAC.
+ */
 export async function loginAsRole(role: Role, signal?: AbortSignal): Promise<Session> {
   const account = demoAccounts.find(a => a.role === role) || demoAccounts[0]
   const envUsername = import.meta.env[`VITE_DEMO_${account.key}_USERNAME`] as string | undefined
@@ -127,14 +153,17 @@ export async function loginAsRole(role: Role, signal?: AbortSignal): Promise<Ses
   }
 }
 
+/** Lấy danh sách toàn bộ tài khoản người dùng hệ thống (dành cho `ADMIN`). */
 export function listUsers(token: string, signal?: AbortSignal) {
   return apiRequest<AppUser[]>('reporting/users', { token, signal })
 }
 
+/** Khởi tạo tài khoản đăng nhập mới và gán vai trò / phòng ban quản lý. */
 export function createUser(token: string, input: CreateUserInput, signal?: AbortSignal) {
   return apiRequest<AppUser>('reporting/users', { token, signal, method: 'POST', body: JSON.stringify(input) })
 }
 
+/** Tra cứu danh sách phòng ban để gán phạm vi dữ liệu khi tạo mới tài khoản `DEPT_LEAD` / `HR`. */
 export function listDepartments(token: string, signal?: AbortSignal) {
   return apiRequest<Department[]>('biometrics/departments', { token, signal })
 }

@@ -1,3 +1,12 @@
+/**
+ * @file BatchSeatManagerView.tsx
+ * @description Giao diện quản trị bảng dữ liệu bàn làm việc hỗ trợ chọn nhiều dòng và thực thi tác vụ hàng loạt (Batch Operations).
+ *
+ * Cung cấp các tiện ích tăng tốc vận hành cho Quản trị viên:
+ * - Bộ nút chọn nhanh một chạm: chọn toàn bộ kết quả đang lọc, chọn tất cả bàn trống, bàn đang ngồi hoặc bàn rời chỗ quá hạn (`>15p`).
+ * - Thanh công cụ nổi (`floating-batch-bar`) xuất hiện ngữ cảnh khi `selectedSeatIds.size > 0`, cho phép ép chuyển trạng thái FSM, gỡ nhân viên hàng loạt, chuyển đổi loại vùng (`WORK_DESK` <-> `RESTRICTED_ZONE`) hoặc xóa vĩnh viễn kèm hộp thoại xác nhận.
+ */
+
 import { useState, useMemo } from 'react'
 import {
   MagnifyingGlass,

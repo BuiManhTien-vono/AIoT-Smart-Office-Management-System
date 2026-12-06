@@ -1,3 +1,12 @@
+/**
+ * @file occupancyService.ts
+ * @description Dịch vụ quản lý Camera giám sát, tọa độ vùng đa giác bàn làm việc (Seat Zones) và kiểm thử nhận diện hiện diện AI.
+ *
+ * Kết nối song song hai hệ thống:
+ * - **Backend .NET (`/api/v1/occupancy/*`)**: Lưu trữ cấu hình Camera RTSP/HTTP, ảnh chuẩn hóa góc nhìn (Calibration Frame), đa giác bàn làm việc chuẩn hóa `[0..1]`, sơ đồ chỗ ngồi thời gian thực và thao tác hàng loạt.
+ * - **Python AI Service (`/api/v1/occupancy/*`)**: Đồng bộ đa giác vùng bàn vào RAM của AI Worker, chạy thử mô hình RT-DETR phát hiện người (`detect-preview`) và đặt lại máy trạng thái hữu hạn 4 trạng thái (`reset-fsm`).
+ */
+
 import { apiRequest, apiFetch } from './apiClient'
 import type {
   Camera,
@@ -16,6 +25,7 @@ import type {
 
 const AI_BASE_URL = (import.meta.env.VITE_AI_SERVICE_URL || 'http://localhost:8000').replace(/\/+$/, '')
 
+/** Lấy danh sách camera giám sát hiện diện, hỗ trợ lọc theo phòng ban. */
 export async function listCameras(
   token: string,
   departmentId?: string,
@@ -29,6 +39,7 @@ export async function listCameras(
   })
 }
 
+/** Đăng ký mới một camera giám sát (mã camera, luồng RTSP/HTTP/Webcam, phòng ban quản lý). */
 export async function createCamera(
   token: string,
   input: CreateCameraInput,
@@ -42,6 +53,7 @@ export async function createCamera(
   })
 }
 
+/** Cập nhật thông số kết nối, tên hiển thị hoặc trạng thái hoạt động của camera. */
 export async function updateCamera(
   token: string,
   cameraId: string,
@@ -56,6 +68,7 @@ export async function updateCamera(
   })
 }
 
+/** Xóa camera khỏi cấu hình giám sát hiện diện. */
 export async function deleteCamera(
   token: string,
   cameraId: string,
@@ -68,6 +81,7 @@ export async function deleteCamera(
   })
 }
 
+/** Tải ảnh nền chuẩn (Calibration Frame) của góc máy camera lên server để làm phông nền vẽ vùng đa giác bàn. */
 export async function uploadCalibrationFrame(
   token: string,
   cameraId: string,
@@ -87,6 +101,7 @@ export async function uploadCalibrationFrame(
   return response.json() as Promise<CalibrationFrameUploadResponse>
 }
 
+/** Truy vấn danh sách bàn làm việc kèm tọa độ đa giác, có thể lọc theo `departmentId` hoặc `cameraId`. */
 export async function listSeats(
   token: string,
   options?: { departmentId?: string; cameraId?: string; employeeId?: string; search?: string },
@@ -106,6 +121,7 @@ export async function listSeats(
   })
 }
 
+/** Tạo mới một vị trí bàn làm việc và gán đa giác vùng nhận diện ban đầu. */
 export async function createSeat(
   token: string,
   input: CreateSeatInput,
@@ -119,6 +135,7 @@ export async function createSeat(
   })
 }
 
+/** Cập nhật tọa độ các đỉnh đa giác chuẩn hóa (`polygonPoints`), nhân sự được phân công hoặc mã bàn. */
 export async function updateSeatPolygon(
   token: string,
   seatId: string,
@@ -133,6 +150,7 @@ export async function updateSeatPolygon(
   })
 }
 
+/** Xóa một vị trí bàn làm việc khỏi sơ đồ phòng ban và khung hình camera. */
 export async function deleteSeat(
   token: string,
   seatId: string,
@@ -145,6 +163,10 @@ export async function deleteSeat(
   })
 }
 
+/**
+ * Yêu cầu Python AI Service nạp lại danh sách đa giác vùng bàn mới nhất của `cameraCode` từ Backend .NET
+ * để áp dụng ngay cho luồng suy luận thời gian thực mà không cần khởi động lại container AI.
+ */
 export async function syncZonesToAi(
   cameraCode: string,
   signal?: AbortSignal
@@ -172,6 +194,13 @@ export async function syncZonesToAi(
   return response.json() as Promise<SyncAiZonesResponse>
 }
 
+/**
+ * Gửi khung hình ảnh tĩnh (`file`) hoặc địa chỉ luồng (`streamUrl`) kèm danh sách đa giác ghế sang AI Service
+ * để chạy mô hình RT-DETR phát hiện người, tính điểm neo hộp giới hạn (bounding box anchor) trong từng vùng ghế
+ * và đồng bộ trạng thái FSM sang Backend (`sync_backend = true`).
+ *
+ * Tự động ưu tiên đường dẫn qua Nginx Gateway (`/ai/...`) khi chạy ở cổng 80 và chuyển dự phòng sang cổng trực tiếp `:8000` nếu cần.
+ */
 export async function testDetectPreview(
   file?: File,
   seats: Seat[] = [],
@@ -240,6 +269,7 @@ export async function testDetectPreview(
   return response.json() as Promise<DetectPreviewResponse>
 }
 
+/** Lấy toàn bộ sơ đồ chỗ ngồi kèm trạng thái tức thời (`EMPTY`, `OCCUPIED`, `AWAY`) và thông tin nhân viên ngồi tại bàn. */
 export async function getSeatMap(
   token: string,
   departmentId?: string,

@@ -1,3 +1,18 @@
+/**
+ * @file reportingService.ts
+ * @description Trung tâm xử lý số liệu thống kê, đối soát công - phép - OT, hiệu suất chỗ ngồi AI, an ninh SOC và kết xuất báo cáo đa định dạng.
+ *
+ * Cấu trúc module:
+ * 1. **Tiện ích Múi giờ & Phân quyền dữ liệu (`officeDate`, `departmentScope`)**: Chuẩn hóa toàn bộ mốc ngày giờ về múi giờ văn phòng `Asia/Ho_Chi_Minh` (`UTC+7`) và tự động khóa phạm vi phòng ban đối với vai trò `DEPT_LEAD`.
+ * 2. **Truy vấn API Báo cáo Backend (`dailySummaries`, `weeklyReport`, `monthlyReport`, `downloadReportCsv`)**: Giao tiếp với module Reporting của Backend .NET và cộng dồn lại các chỉ số tổng thể sau khi lọc an toàn phía client.
+ * 3. **Bộ máy Tổng hợp Bảng công Đa chiều (`computePeriodBounds`, `computeRecordWorkHours`, `buildEmployeeTimesheet`, `groupTimesheetRowsByDepartment`)**:
+ *    - Khấu trừ phần giao thoa với khung nghỉ trưa (`lunchStart`..`lunchEnd`) khi tính giờ làm thực tế.
+ *    - Xử lý ca OT xuyên đêm (`isOvernight` hoặc `endTime <= startTime` cộng bù `24 * 60` phút).
+ *    - Chấm điểm xếp loại chuyên cần (`Xuất sắc`, `Đạt chuẩn`, `Cần lưu ý`, `Vi phạm`) và gom nhóm theo phòng ban.
+ * 4. **Tổng hợp Hiệu suất Chỗ ngồi AI & An ninh SOC (`buildOccupancyReportSummary`, `buildSecurityOtReportSummary`)**: Quy chiếu thời gian ngồi thực tế trên chuẩn 8 giờ hành chính (`28.800s`) và tính tỷ lệ SLA xử lý sự cố an ninh.
+ * 5. **Kết xuất Tập tin (`exportCustomCsv`, `exportMultiSheetExcelWorkbook`)**: Đính kèm BOM UTF-8 (`0xEF 0xBB 0xBF`) cho CSV tiếng Việt và sinh sổ tay Excel 4 Sheet chuẩn SpreadsheetML XML (`.xls`) khớp bố cục bản in A4.
+ */
+
 import { apiFetch, apiRequest } from './apiClient'
 import { leaveTypeLabels } from '../types/attendance.types'
 import type { Session } from '../types/auth.types'
@@ -24,8 +39,10 @@ import type {
   WorkStatusCategory,
 } from '../types/reporting.types'
 
+/** Múi giờ chuẩn của văn phòng (Việt Nam `UTC+7`), dùng thống nhất khi tách ngày/giờ để không lệch ngày quanh mốc 00:00 UTC. */
 export const officeTimeZone = 'Asia/Ho_Chi_Minh'
 
+/** Chuyển đối tượng `Date` sang chuỗi ngày chuẩn `YYYY-MM-DD` tính theo múi giờ văn phòng `Asia/Ho_Chi_Minh`. */
 export function officeDate(date = new Date()): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: officeTimeZone,
@@ -37,6 +54,7 @@ export function officeDate(date = new Date()): string {
   return `${getPart('year')}-${getPart('month')}-${getPart('day')}`
 }
 
+/** Định dạng ngày giờ hiển thị tiếng Việt (`dd/mm/yyyy, hh:mm:ss`) theo múi giờ văn phòng. */
 export function formatDateTime(value: Date | string): string {
   return new Intl.DateTimeFormat('vi-VN', {
     timeZone: officeTimeZone,
@@ -45,6 +63,11 @@ export function formatDateTime(value: Date | string): string {
   }).format(typeof value === 'string' ? new Date(value) : value)
 }
 
+/**
+ * Xác định giới hạn phòng ban bắt buộc theo phân quyền RBAC:
+ * - `ADMIN` / `HR` / `SECURITY`: trả về `undefined` (được xem toàn công ty hoặc tự chọn bộ lọc phòng ban).
+ * - `DEPT_LEAD`: bắt buộc khóa cứng vào `session.user.departmentId`; ném lỗi rõ ràng nếu tài khoản chưa được gán phòng.
+ */
 export function departmentScope(session: Session): string | undefined {
   if (session.user.role !== 'DEPT_LEAD') return undefined
   if (!session.user.departmentId) {
@@ -53,6 +76,7 @@ export function departmentScope(session: Session): string | undefined {
   return session.user.departmentId
 }
 
+/** Lấy bản tóm tắt chấm công - hiện diện - an ninh theo từng phòng ban trong một ngày cụ thể (`YYYY-MM-DD`). */
 export async function dailySummaries(
   session: Session,
   date: string,
@@ -79,6 +103,7 @@ function reportParams(session: Session, filters: ReportFilters): URLSearchParams
   return params
 }
 
+/** Truy vấn báo cáo tổng hợp tháng từ Backend và tính lại các tổng thành phần khớp với phạm vi phòng ban đang lọc. */
 export async function monthlyReport(
   session: Session,
   filters: ReportFilters,
@@ -106,6 +131,7 @@ export async function monthlyReport(
   }
 }
 
+/** Truy vấn báo cáo tổng hợp tuần (Thứ Hai – Chủ Nhật chứa ngày `date`) từ Backend. */
 export async function weeklyReport(
   session: Session,
   date?: string,
@@ -135,6 +161,10 @@ export async function weeklyReport(
   }
 }
 
+/**
+ * Tải xuống báo cáo bảng công CSV gốc từ Backend `.NET`.
+ * Kiểm tra 3 byte đầu tiên để chèn UTF-8 BOM (`0xEF 0xBB 0xBF`) nếu thiếu, đảm bảo Microsoft Excel hiển thị đúng dấu tiếng Việt.
+ */
 export async function downloadReportCsv(
   session: Session,
   filters: ReportFilters,
@@ -161,10 +191,12 @@ export async function downloadReportCsv(
   return filename
 }
 
+/** Tính số lượt đi làm đúng giờ của một dòng tổng hợp ngày (`presentCount - lateCount`, không âm). */
 export function onTimeCount(row: DailyDepartmentSummary): number {
   return Math.max(0, row.presentCount - row.lateCount)
 }
 
+/** Gom nhóm danh sách bản ghi tổng hợp từng ngày thành bảng tổng hợp lũy kế theo từng phòng ban. */
 export function summarizeDepartments(rows: DailyDepartmentSummary[]): DepartmentAttendance[] {
   const groups = new Map<string, DepartmentAttendance>()
   const daysByDepartment = new Map<string, Set<string>>()
@@ -214,6 +246,10 @@ function formatDisplayDate(dateStr: string): string {
   return y && m && d ? `${d}/${m}/${y}` : dateStr
 }
 
+/**
+ * Tính toán cặp ngày bắt đầu (`fromDate`), ngày kết thúc (`toDate`), nhãn hiển thị (`label`) và hậu tố tên file (`fileTag`)
+ * cho 4 chế độ kỳ báo cáo: Ngày (`daily`), Tuần (`weekly` — chuẩn Thứ Hai..Chủ Nhật), Tháng (`monthly`) và Tùy chỉnh (`custom`).
+ */
 export function computePeriodBounds(
   mode: ReportPeriodMode,
   selectedDate: string,
@@ -321,6 +357,11 @@ function formatMinutesAsClock(totalMinutes: number | null): string {
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`
 }
 
+/**
+ * Tính số giờ làm việc thực tế của một bản ghi chấm công dựa trên cấu hình ca (`Shift`):
+ * - Nếu đã có đủ `checkInTime` và `checkOutTime`: lấy tổng khoảng thời gian trừ đi phần giao thoa thực tế với giờ nghỉ trưa (`[lunchStart, lunchEnd]`).
+ * - Nếu đang trong ca (mới có `checkInTime`, chưa check-out): ước tính theo thời lượng chuẩn của ca trừ số phút đi muộn (`lateMinutes`).
+ */
 function computeRecordWorkHours(record: AttendanceRecord, shift?: Shift): number {
   if (record.status === 'ABSENT' || record.status === 'REVOKED') return 0
 
@@ -357,6 +398,10 @@ function computeRecordWorkHours(record: AttendanceRecord, shift?: Shift): number
   return 0
 }
 
+/**
+ * Tính thời lượng đăng ký làm thêm giờ (OT) bằng đơn vị giờ thập phân.
+ * Nếu ca OT đánh dấu qua đêm (`isOvernight`) hoặc giờ kết thúc nhỏ hơn/bằng giờ bắt đầu, tự động cộng bù 24 giờ (`1440` phút).
+ */
 export function calculateOtDurationHours(startTime: string, endTime: string, isOvernight: boolean): number {
   const startMin = parseTimeToMinutes(startTime)
   const endMin = parseTimeToMinutes(endTime)
@@ -392,6 +437,10 @@ function formatShortDayMonth(dateStr: string): string {
   return m && d ? `${d}/${m}` : dateStr
 }
 
+/**
+ * Hợp nhất dữ liệu đa nguồn (Nhân sự, Phòng ban, Nhật ký chấm công, Đơn nghỉ phép đã duyệt, Đăng ký OT đã duyệt, Ca làm việc và Chỗ ngồi AI)
+ * trong kỳ `[fromDate, toDate]` để tạo bảng đối soát công chi tiết từng nhân viên (`EmployeeTimesheetRow[]`).
+ */
 export function buildEmployeeTimesheet(params: {
   employees: Employee[]
   departments: Department[]
@@ -655,6 +704,10 @@ export function buildEmployeeTimesheet(params: {
   })
 }
 
+/**
+ * Phân tách bảng công nhân sự thành từng khối phòng ban độc lập (`TimesheetDepartmentGroup[]`),
+ * đồng thời tính sẵn các dòng tổng cộng chân bảng (tổng ngày công, phép, vắng, phút muộn, giờ làm, OT và tỷ lệ chuyên cần trung bình phòng).
+ */
 export function groupTimesheetRowsByDepartment(rows: EmployeeTimesheetRow[]): TimesheetDepartmentGroup[] {
   const map = new Map<
     string,
@@ -740,6 +793,10 @@ function grpDivisor(n: number): number {
   return n > 0 ? n : 1
 }
 
+/**
+ * Tổng hợp báo cáo hiệu suất sử dụng không gian làm việc từ dữ liệu ghế ngồi AI, camera và lịch sử chuyển trạng thái FSM.
+ * Tách riêng bàn làm việc tiêu chuẩn với vùng hạn chế (`RESTRICTED_ZONE`) để không làm sai lệch mẫu số tỷ lệ lấp đầy.
+ */
 export function buildOccupancyReportSummary(params: {
   seats: Seat[]
   cameras: Camera[]
@@ -862,6 +919,10 @@ export function buildOccupancyReportSummary(params: {
   }
 }
 
+/**
+ * Tổng hợp các chỉ số kiểm soát an ninh ngoài giờ (phân tầng cảnh báo Mức 1/2/3, giả mạo sinh trắc Spoofing, SLA đóng phiếu)
+ * và thống kê phê duyệt làm thêm giờ (OT) trong khoảng ngày `[fromDate, toDate]`.
+ */
 export function buildSecurityOtReportSummary(params: {
   incidents: SecurityIncident[]
   otRegistrations: OtRegistration[]
@@ -927,6 +988,10 @@ function escapeCsvCell(value: string | number | boolean | null | undefined): str
   return str
 }
 
+/**
+ * Xuất mảng dữ liệu tùy chỉnh phía trình duyệt ra tệp CSV chuẩn RFC 4180 (tự động bọc ngoặc kép khi ô chứa dấu phẩy/xuống dòng)
+ * kèm chữ ký UTF-8 BOM để mở trực tiếp trên Excel không lỗi font.
+ */
 export function exportCustomCsv(
   filename: string,
   headers: string[],
@@ -1007,6 +1072,7 @@ type ExcelCellSpec = {
   mergeAcross?: number
 }
 
+/** Làm sạch ký tự điều khiển XML không hợp lệ (ASCII < 32 trừ Tab/LF/CR) và mã hóa thực thể XML an toàn cho SpreadsheetML. */
 function escapeXmlValue(raw: string | number | null | undefined): string {
   const cleaned = Array.from(String(raw ?? ''))
     .filter(ch => {

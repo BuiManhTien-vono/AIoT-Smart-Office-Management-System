@@ -1,3 +1,11 @@
+/**
+ * @file ExportCsvToolbar.tsx
+ * @description Cụm nút và hộp thoại xác nhận nhanh (Popover) để tải bảng công định dạng CSV chuẩn UTF-8 BOM cho Microsoft Excel.
+ *
+ * Đảm bảo chỉ chạy một tiến trình tải xuống tại một thời điểm (`controller.current`), tự hủy nếu người dùng rời trang,
+ * và trả tiêu điểm bàn phím (`focus`) về nút kích hoạt sau khi đóng hộp thoại bằng phím `Escape` hoặc tải xong.
+ */
+
 import { DownloadSimple, FileCsv } from '@phosphor-icons/react'
 import { useEffect, useRef, useState } from 'react'
 import { downloadReportCsv } from '../../services/reportingService'

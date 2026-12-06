@@ -1,3 +1,13 @@
+/**
+ * @file SeatConfigSidebar.tsx
+ * @description Khung cấu hình thuộc tính vị trí ngồi / khu vực an ninh và quản lý danh sách vùng ảo thuộc Camera đang chọn.
+ *
+ * Tiện ích nghiệp vụ chính:
+ * - Tự động quét toàn bộ danh mục bàn trong hệ thống (`allSeats`) để sinh mã gợi ý kế tiếp không trùng lặp (`BAN_01`, `BAN_02`...) thông qua `getNextSuggestedSeat`.
+ * - Kiểm tra ràng buộc hình học tối thiểu (`currentPolygon.length >= 3`) và cảnh báo trùng mã tức thời trước khi gửi API tạo mới / cập nhật đa giác.
+ * - Chỉ nạp danh sách nhân sự đang làm việc (`isActive`) thuộc phòng ban của camera đang chọn để gán chủ sở hữu chỗ ngồi.
+ */
+
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import type { FormEvent } from 'react'

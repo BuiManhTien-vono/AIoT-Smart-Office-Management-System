@@ -1,3 +1,14 @@
+/**
+ * @file MainLayout.tsx
+ * @description Khung bố cục vỏ ứng dụng (Application Shell) bao bọc tất cả các màn hình sau đăng nhập.
+ *
+ * Thành phần chính:
+ * - **Sidebar điều hướng thích ứng**: Hỗ trợ thu gọn thành dải icon (`compact`) trên máy tính và chuyển thành ngăn kéo `<dialog>` (`navigation-drawer`) trên màn hình nhỏ (`< 1024px`).
+ * - **Giám sát sức khỏe dịch vụ (`HealthPill`)**: Chủ động ping song song `/api/health` (.NET) và `/health` (Python AI) với ngưỡng chờ 6 giây để cảnh báo sớm khi mất kết nối.
+ * - **Đồng hồ văn phòng & Chân trang cố định**: Cập nhật mỗi giây theo múi giờ chuẩn `Asia/Ho_Chi_Minh` (`UTC+7`).
+ * - **Trợ năng (Accessibility)**: Tích hợp liên kết bỏ qua điều hướng (`skip-link`), đóng popover/tooltip bằng phím `Escape`.
+ */
+
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { aiHealthUrl, backendHealthUrl } from '../../services/apiClient'
@@ -30,6 +41,10 @@ const dateFormat = new Intl.DateTimeFormat('vi-VN', {
   weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric', timeZone: officeZone,
 })
 
+/**
+ * Gửi yêu cầu kiểm tra trạng thái hoạt động (Health Check) tới một dịch vụ kèm cơ chế tự hủy sau 6 giây.
+ * Trả về `'offline'` nếu HTTP lỗi, mạng đứt hoặc trường `status` trong JSON báo trạng thái suy giảm (`unhealthy`, `degraded`...).
+ */
 async function getHealth(url: string, signal: AbortSignal): Promise<Health> {
   const controller = new AbortController()
   const abort = () => controller.abort()
@@ -58,6 +73,7 @@ function HealthPill({ label, health }: { label: string; health: Health }) {
   </div>
 }
 
+/** Cấu trúc một mục thông báo cảnh báo thời gian thực (rời bàn, ngồi nhầm chỗ, sự cố an ninh) trên thanh Topbar. */
 interface DeskNotificationItem {
   id: string
   title: string
@@ -67,6 +83,11 @@ interface DeskNotificationItem {
   href?: string
 }
 
+/**
+ * Trung tâm thông báo thời gian thực trên thanh công cụ đầu trang:
+ * lắng nghe trực tiếp SignalR (`onProlongedAbsence`, `onWrongSeat`, `onSecurityAlert`), giới hạn tối đa 20 thông báo gần nhất,
+ * và tự động đóng hộp thoại khi click ra ngoài hoặc nhấn `Escape`.
+ */
 function Notifications() {
   const [open, setOpen] = useState(false)
   const [items, setItems] = useState<DeskNotificationItem[]>([])
@@ -247,6 +268,7 @@ export function MainLayout({ session, links, path, onLogout, children }: {
   const drawer = useRef<HTMLDialogElement>(null)
   const current = links.find(link => link.path === path)
 
+  // Kiểm tra đồng thời cả Backend .NET và Python AI; hủy lượt kiểm tra cũ nếu người dùng bấm làm mới liên tiếp
   const checkServices = useCallback(async () => {
     healthController.current?.abort()
     const controller = new AbortController()

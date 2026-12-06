@@ -1,3 +1,13 @@
+/**
+ * @file RouteGuard.tsx
+ * @description Chốt chặn phân quyền hiển thị ở tầng giao diện (Client-side RBAC Guard).
+ *
+ * Kiểm tra hai điều kiện trước khi render nội dung trang con:
+ * 1. Vai trò hiện tại của người dùng (`session.user.role`) phải nằm trong danh sách `allowedRoles` của tuyến đường.
+ * 2. Riêng vai trò Trưởng phòng (`DEPT_LEAD`) bắt buộc phải có `departmentId` hợp lệ để giới hạn phạm vi dữ liệu phòng ban.
+ * (Lưu ý: Quyền truy cập dữ liệu thực tế vẫn được Backend .NET xác thực độc lập qua JWT Claims).
+ */
+
 import type { ReactNode } from 'react'
 import type { Role, Session } from '../../types/auth.types'
 

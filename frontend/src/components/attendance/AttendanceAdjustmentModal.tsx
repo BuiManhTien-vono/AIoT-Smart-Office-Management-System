@@ -1,3 +1,13 @@
+/**
+ * @file AttendanceAdjustmentModal.tsx
+ * @description Hộp thoại điều chỉnh, bổ sung thủ công hoặc hủy bản ghi chấm công kèm tab tra cứu lịch sử kiểm toán (Audit Trail).
+ *
+ * Quy chuẩn nghiệp vụ & múi giờ:
+ * - Chuyển đổi hai chiều giữa chuỗi ISO UTC và khung giờ địa phương Việt Nam (`+07:00` / `Asia/Ho_Chi_Minh`) qua `isoToVietnamTimeInput` và `buildVietnamIsoTimestamp`.
+ * - Áp dụng kiểm tra phân quyền trước khi gửi (`evaluateAttendanceEditPermission`): khóa ngày tương lai, giới hạn phòng ban của `DEPT_LEAD` và khóa dữ liệu tuần cũ đối với các vai trò ngoài `ADMIN`.
+ * - Bắt buộc nhập lý do giải trình rõ ràng cho mọi thao tác thêm/sửa/hủy công để lưu vết minh bạch trong `AttendanceAdjustmentAudit`.
+ */
+
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../common/Icon';
 import type { Session } from '../../types/auth.types';

@@ -77,8 +77,9 @@ Các thành phần giao diện được chia thành **6 nhóm nghiệp vụ** r�
 - `LiveGateCheckinCard.tsx`: Trạm Kiosk chấm công khuôn mặt thời gian thực, tự động chụp khung hình webcam gửi qua mô hình chống giả mạo MiniFASNet-V2 + đối sánh ArcFace 1:N, hiển thị cảnh báo giả mạo (Spoofing) và đếm ngược 3 giây giữa hai lượt chấm công liên tiếp.
 
 #### C. Nhóm Chấm công & Ca làm (`src/components/attendance/`)
-- `ShiftManagementModal.tsx`: Hộp thoại xem danh sách ca làm việc hiện có và tạo mới cấu hình ca (giờ vào, giờ tan ca, khung nghỉ trưa, số phút ân hạn đi muộn, cờ ca mặc định).
-- `LeaveRequestModal.tsx`: Hộp thoại lập đơn nghỉ phép (phép năm, nghỉ ốm, thai sản, việc riêng...) cho nhân viên theo khoảng ngày.
+- `ShiftManagementModal.tsx`: Hộp thoại xem danh sách, thêm mới, chỉnh sửa và xóa cấu hình ca làm việc (giờ vào, giờ tan ca, khung nghỉ trưa tùy chọn, số phút ân hạn đi muộn, cờ ca mặc định).
+- `LeaveRequestModal.tsx`: Hộp thoại lập mới hoặc điều chỉnh/thay thế đơn nghỉ phép có ô tìm kiếm nhân viên bỏ dấu tiếng Việt và tùy chọn nghỉ một phần ca.
+- `AttendanceAdjustmentModal.tsx`: Hộp thoại bổ sung công thủ công, điều chỉnh giờ vào/ra hoặc hủy công sai lệch kèm tab tra cứu lịch sử kiểm toán (`AttendanceAdjustmentAudit`) theo phân quyền tuần/phòng ban.
 
 #### D. Nhóm Sơ đồ Chỗ ngồi Thời gian thực (`src/components/seat-map/`)
 - `SeatCard.tsx`: Thẻ biểu diễn 1 vị trí bàn làm việc hoặc vùng cấm với màu sắc theo trạng thái FSM, tên viết tắt nhân sự phụ trách, thời gian ngồi tích lũy trong ngày và đồng hồ đếm giây rời bàn thời gian thực (`TEMP_AWAY` / `PROLONGED_AWAY`), tự nhận biết giờ nghỉ trưa `12:00 – 13:30`.

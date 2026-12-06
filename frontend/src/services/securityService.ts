@@ -1,3 +1,14 @@
+/**
+ * @file securityService.ts
+ * @description Dịch vụ giao tiếp với Trung tâm điều hành an ninh (SOC - Security Module `/api/v1/security/*`).
+ *
+ * Bao gồm 4 mảng nghiệp vụ chính:
+ * 1. **Trực đêm tự động (Night Guard)**: Theo dõi trạng thái kích hoạt giám sát ngoài giờ hành chính và ngày lễ.
+ * 2. **Xử lý sự cố xâm nhập (Incident Tickets)**: Truy vấn cảnh báo phát hiện người trái phép theo mức độ / loại sự cố và đóng phiếu (`ACKNOWLEDGED` / `FALSE_ALARM`).
+ * 3. **Đăng ký & Phê duyệt làm thêm giờ (OT Whitelist)**: Quản lý danh sách nhân sự được phép ở lại văn phòng ngoài giờ để AI không phát cảnh báo giả.
+ * 4. **Danh mục Ngày nghỉ lễ (`PublicHoliday`)**: Quản lý lịch nghỉ lễ toàn công ty để Night Guard kích hoạt giám sát xuyên ngày.
+ */
+
 import { apiBase, apiRequest } from './apiClient'
 import type {
   SecurityIncident,
@@ -137,7 +148,7 @@ export async function updateOtApprovalStatus(
 }
 
 /**
- * Trả về endpoint tải trực tiếp ảnh bằng chứng từ Backend .NET
+ * Trả về endpoint tải trực tiếp ảnh bằng chứng sự cố từ Backend .NET (dùng làm fallback khi thiếu Presigned URL từ kho đối tượng).
  */
 export function getIncidentSnapshotFallbackUrl(incidentId: string): string {
   return `${apiBase}/security/incidents/${incidentId}/snapshot`
@@ -157,6 +168,7 @@ export function formatMediaUrl(url?: string | null, incidentId?: string): string
   return url
 }
 
+/** Lấy danh sách các ngày nghỉ lễ được khai báo trong hệ thống an ninh & chấm công. */
 export async function listPublicHolidays(
   token: string,
   signal?: AbortSignal
@@ -168,6 +180,7 @@ export async function listPublicHolidays(
   })
 }
 
+/** Khai báo thêm một ngày nghỉ lễ mới (dương lịch / nghỉ bù) để kích hoạt chế độ giám sát ngoài giờ cả ngày. */
 export async function createPublicHoliday(
   token: string,
   body: CreatePublicHolidayRequest,
@@ -181,6 +194,7 @@ export async function createPublicHoliday(
   })
 }
 
+/** Xóa một ngày nghỉ lễ khỏi danh mục cấu hình. */
 export async function deletePublicHoliday(
   token: string,
   holidayId: string,

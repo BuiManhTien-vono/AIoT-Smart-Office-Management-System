@@ -1,3 +1,11 @@
+/**
+ * @file LeaveRequestModal.tsx
+ * @description Hộp thoại (`<dialog>`) tạo mới hoặc điều chỉnh/thay thế đơn xin nghỉ phép cho nhân viên.
+ *
+ * Hỗ trợ ô tìm kiếm nhân sự bỏ dấu tiếng Việt (`normalizeSearchText`), tự suy luận chế độ hưởng lương (`isPaidLeaveType`),
+ * cho phép nghỉ một phần ca (`startTime`..`endTime`), và khi sửa đơn hiện có sẽ tự động gọi `replaceLeave` (hủy đơn cũ, tạo đơn mới).
+ */
+
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../common/Icon';
 import type { CreateLeaveInput, LeaveRequest } from '../../types/attendance.types';
@@ -5,6 +13,7 @@ import { leaveTypeLabels } from '../../types/attendance.types';
 import { createLeave, replaceLeave } from '../../services/attendanceService';
 import type { Employee } from '../../types/biometrics.types';
 
+/** Chuẩn hóa chuỗi tìm kiếm tiếng Việt (tách dấu Unicode NFD, quy đổi `đ`/`Đ` -> `d`) để lọc nhanh nhân viên không phân biệt dấu. */
 function normalizeSearchText(value: string): string {
   return value
     .normalize('NFD')

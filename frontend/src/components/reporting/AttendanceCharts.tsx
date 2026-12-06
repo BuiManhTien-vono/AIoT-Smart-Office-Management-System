@@ -1,3 +1,13 @@
+/**
+ * @file AttendanceCharts.tsx
+ * @description Bộ 3 mô hình trực quan hóa tỷ lệ chuyên cần theo phòng ban trên trang Báo cáo & Tổng quan.
+ *
+ * Gồm 3 thành phần bổ trợ lẫn nhau (vẽ thuần bằng SVG & CSS thuần, không phụ thuộc thư viện biểu đồ nặng):
+ * 1. **Biểu đồ vòng Donut SVG**: Tỷ trọng Đúng giờ / Đi muộn / Vắng mặt toàn đơn vị dựa trên chu vi hình tròn (`2 * π * r`) và `strokeDasharray` / `strokeDashoffset` nối tiếp.
+ * 2. **Biểu đồ cột chồng chuẩn hóa 100%**: So sánh tương quan kỷ luật giờ giấc giữa các phòng ban bất kể chênh lệch quy mô nhân sự.
+ * 3. **Lưới thanh đo tiến độ (Progress Gauges)**: Gắn nhãn cảnh báo màu xanh (`>= 90%`), vàng (`75% - 90%`) và đỏ (`< 75%`) cho từng phòng.
+ */
+
 import { useState, useMemo } from 'react'
 import { ChartPieSlice, ChartBar, CheckCircle, Warning, XCircle } from '@phosphor-icons/react'
 import type { DepartmentAttendance } from '../../types/reporting.types'

@@ -1,3 +1,13 @@
+/**
+ * @file useQuery.ts
+ * @description Custom React Hook quản lý tải dữ liệu bất đồng bộ chuẩn hóa cho các màn hình tra cứu và báo cáo.
+ *
+ * Đặc điểm kỹ thuật:
+ * - Tự động hủy request đang bay (`AbortController`) khi hàm `load` thay đổi tham số (đổi ngày/phòng ban) hoặc khi component unmount, chống hiện tượng ghi đè dữ liệu cũ (race condition).
+ * - Hỗ trợ tự động làm mới định kỳ (`intervalMs > 0`) nhưng tạm dừng thông minh khi tab trình duyệt đang ẩn (`document.hidden`) để tiết kiệm tài nguyên.
+ * - Ẩn ngay dữ liệu của bộ lọc cũ ngay ở chu kỳ render đầu tiên khi tham chiếu `load` đổi mới (`state.source !== load`).
+ */
+
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 interface QueryState<T> {
@@ -46,7 +56,7 @@ export function useQuery<T>(load: (signal: AbortSignal) => Promise<T>, intervalM
     }
   }, [load, intervalMs])
 
-  // Hide the old scope immediately, including the render before the next effect.
+  // Ẩn ngay dữ liệu thuộc phạm vi bộ lọc cũ ngay trong lần render đồng bộ trước khi useEffect kịp chạy lại
   if (state.source !== load) return { data: undefined, loading: true, error: '', updatedAt: null, refresh }
   return { data: state.data, loading: state.loading, error: state.error, updatedAt: state.updatedAt, refresh }
 }

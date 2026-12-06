@@ -1,3 +1,13 @@
+/**
+ * @file MultiCameraMonitorView.tsx
+ * @description Bàn điều khiển giám sát đa luồng Camera (CCTV Wall) tích hợp lớp phủ đa giác ghế ngồi và suy luận AI RT-DETR trực tiếp.
+ *
+ * Giải pháp kỹ thuật nổi bật:
+ * - **Chuẩn hóa đa nguồn phát (`CameraScreenCard`)**: Tự động nhận diện nguồn Webcam trình duyệt (`0`, `webcam`), tệp video `.mp4`/`.webm`, luồng MJPEG qua HTTP IP Webcam (`:8080`, `:4747` tự nối `/video`) và luồng `rtsp://` (hỗ trợ chuyển sang video mô phỏng khi chạy môi trường không có đầu ghi thật).
+ * - **Suy luận AI tại chỗ & Vượt rào CORS**: Chụp khung hình offscreen `640x360` mỗi `950ms` gửi sang `testDetectPreview`; nếu luồng MJPEG khác nguồn làm bẩn Canvas (`SecurityError`), tự động gửi `streamUrl` để Python AI Server trực tiếp đọc luồng.
+ * - **Tương tác hình học trên Canvas**: Dùng thuật toán bắn tia (`isPointInPolygon` - Ray Casting) trên hệ tọa độ chuẩn hóa `[0..1]` để phát hiện rê chuột (hover) và bấm chọn chính xác từng vùng bàn nghiêng/đa giác bất kỳ.
+ */
+
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import {
   VideoCamera,
@@ -32,6 +42,7 @@ interface Props {
 
 type GridLayout = 'auto' | '1x1' | '1x2' | '2x2' | '3x3'
 
+/** Chuẩn hóa địa chỉ ứng dụng IP Webcam / DroidCam trên điện thoại (tự động thêm hậu tố `/video` nếu người dùng chỉ nhập gốc `:8080` hoặc `:4747`). */
 function normalizeStreamUrl(source: string): string {
   const s = source.trim()
   if (!s) return ''
@@ -40,6 +51,10 @@ function normalizeStreamUrl(source: string): string {
   return s
 }
 
+/**
+ * Thuật toán bắn tia (Ray-Casting) kiểm tra điểm chuẩn hóa `(nx, ny)` trong miền `[0..1]`
+ * có nằm bên trong đa giác `pts` hay không; cộng `1e-12` ở mẫu số để tránh chia cho 0 trên cạnh nằm ngang.
+ */
 function isPointInPolygon(nx: number, ny: number, pts: PolygonPoint[]): boolean {
   if (!pts || pts.length < 3) return false
   let inside = false

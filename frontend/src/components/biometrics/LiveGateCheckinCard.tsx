@@ -1,3 +1,17 @@
+/**
+ * @file LiveGateCheckinCard.tsx
+ * @description Thiết bị đầu cuối Kiosk Chấm công Khuôn mặt Trực tiếp (AI Face Check-in Terminal) nhúng trên trình duyệt.
+ *
+ * Luồng xử lý Kiosk khép kín:
+ * - Duy trì vòng lặp quét liên tục (`650ms`/nhịp) thu khung hình nén nhẹ `640px` gửi sang Python AI (`testGateCheckin`).
+ * - Phân tách minh bạch 5 trạng thái phản hồi thị giác (màu viền khung oval + huy hiệu hướng dẫn):
+ *   1. `SUCCESS`: Người thật (MiniFASNet-V2 `liveness >= 0.6`) + khớp danh tính ArcFace 1:N -> kích hoạt đếm ngược nghỉ `3 giây` (`cooldown`) hiển thị kết quả vào/ra ca, đi muộn hoặc chống dập lặp (`isDebounced`), sau đó tự động mở khóa đón người kế tiếp.
+ *   2. `SPOOF`: Cảnh báo đỏ khi phát hiện đưa ảnh in / màn hình điện thoại giả mạo trước ống kính.
+ *   3. `NOT_MATCHED`: Người thật nhưng chưa đăng ký sinh trắc trong CSDL.
+ *   4. `NO_FACE` / `SEARCHING`: Chưa có người đứng vào vùng nhận diện.
+ *   5. `BACKEND_ERROR`: Tách biệt rõ lỗi mất kết nối Backend .NET/DB với lỗi nhận diện khuôn mặt.
+ */
+
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { Icon } from '../common/Icon';
 import { testGateCheckin } from '../../services/biometricsService';

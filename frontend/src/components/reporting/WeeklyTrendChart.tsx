@@ -1,3 +1,11 @@
+/**
+ * @file WeeklyTrendChart.tsx
+ * @description Biểu đồ cột phân tầng theo dõi diễn biến chuyên cần xuyên suốt 7 ngày trong tuần (Thứ Hai – Chủ Nhật).
+ *
+ * Tự động dựng trục 7 ngày liên tiếp tính từ `startDate`, tính chiều cao cột tương đối so với ngày đông nhất (`maxTotal`),
+ * đồng thời phát hiện "Ngày chuyên cần tốt nhất" (`bestDay`) để hiển thị thẻ điểm nhấn điều hành ở đầu biểu đồ.
+ */
+
 import { useState, useMemo } from 'react'
 import { CalendarBlank, TrendUp, CheckCircle } from '@phosphor-icons/react'
 import type { DailyDepartmentSummary } from '../../types/reporting.types'

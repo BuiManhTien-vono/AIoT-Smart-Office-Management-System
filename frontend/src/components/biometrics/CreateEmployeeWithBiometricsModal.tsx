@@ -1,3 +1,16 @@
+/**
+ * @file CreateEmployeeWithBiometricsModal.tsx
+ * @description Trình thuật sĩ (Wizard 2 bước) tiếp nhận nhân sự mới kết hợp quét sinh trắc học khuôn mặt ArcFace ngay trong một luồng duy nhất.
+ *
+ * Quy trình xử lý:
+ * - **Bước 1 (Thông tin hành chính)**: Khai báo mã nhân viên, họ tên, phòng ban và liên hệ; hỗ trợ lưu nhanh không cần quét mặt (`handleSaveWithoutFace`).
+ * - **Bước 2 (Quét khuôn mặt AI trực tiếp)**:
+ *   + Lấy luồng WebRTC 720p từ camera trước, chụp khung hình định kỳ mỗi `900ms` ở chế độ tự động (`auto`).
+ *   + Gửi sang Python AI (`extractFaceFeatures`) kiểm tra: chỉ có đúng 1 khuôn mặt, phương sai độ nét Laplace `blur_score >= 20` và trích xuất đủ vector 512 chiều.
+ *   + Vẽ hộp giới hạn (bounding box) lật gương khớp với khung `<video>` trên lớp phủ `<canvas>`.
+ *   + Xử lý khôi phục lỗi thông minh: nếu hồ sơ nhân viên vừa được tạo ở lần bấm trước nhưng lỗi mạng ở bước lưu vector (`EMPLOYEE_CODE_EXISTS` với `registeredVectorCount === 0`), tự động tái sử dụng bản ghi đó thay vì báo trùng mã.
+ */
+
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from '../common/Icon';
 import type { Department, CreateEmployeeInput, Employee } from '../../types/biometrics.types';
@@ -74,7 +87,7 @@ export function CreateEmployeeWithBiometricsModal({
     }
   }, []);
 
-  // Draw Bounding Box onto live overlay canvas
+  // Quy đổi tọa độ x sang hệ quy chiếu lật gương ngang (mirror) của thẻ <video> selfie để khung xanh bám đúng mặt người dùng
   const drawFaceBbox = useCallback((bbox: [number, number, number, number]) => {
     if (!overlayCanvasRef.current || !videoRef.current) return;
     const canvas = overlayCanvasRef.current;

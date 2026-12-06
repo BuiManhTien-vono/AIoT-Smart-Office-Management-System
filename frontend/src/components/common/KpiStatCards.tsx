@@ -1,8 +1,18 @@
+/**
+ * @file KpiStatCards.tsx
+ * @description Lưới thẻ chỉ số điều hành nhanh (KPI Summary Strip) hiển thị ở đầu các trang Tổng quan, Chấm công và Báo cáo.
+ *
+ * Tự động thích ứng bố cục lưới 4 cột (`kpi-grid-4`) hoặc 6 cột (`kpi-grid-6` khi có từ 5 chỉ số trở lên),
+ * đồng thời gắn biểu tượng và sắc thái màu ngữ nghĩa theo `tone` (`info`, `success`, `warning`, `danger`).
+ */
+
 import { Alarm, ShieldWarning, Users, UserCheck } from '@phosphor-icons/react'
 import './KpiStatCards.css'
 
+/** Cấu hình dữ liệu đầu vào của một thẻ KPI đơn lẻ. */
 export interface KpiStat {
   label: string
+  /** Giá trị số nguyên/thập phân; truyền `null` khi dữ liệu đang tải để hiển thị dấu gạch ngang `'—'`. */
   value: number | null
   unit: string
   note: string

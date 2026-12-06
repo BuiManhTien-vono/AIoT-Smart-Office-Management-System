@@ -1,3 +1,13 @@
+/**
+ * @file attendanceService.ts
+ * @description Dịch vụ giao tiếp với module Attendance của Backend .NET (`/api/v1/attendance/*`).
+ *
+ * Chức năng nghiệp vụ:
+ * - Quản lý cấu hình ca làm việc (`listShifts`, `createShift`, `updateShift`, `deleteShift`).
+ * - Truy vấn, bổ sung thủ công, điều chỉnh hoặc hủy bản ghi chấm công kèm lịch sử kiểm toán (`listAttendanceAudits`) và kiểm tra quyền theo tuần (`evaluateAttendanceEditPermission`).
+ * - Quản lý đơn xin nghỉ phép (`listLeaves`, `createLeave`, `cancelLeave`, `replaceLeave`) và chốt vắng mặt cuối ngày (`markDailyAbsent`).
+ */
+
 import { apiRequest } from './apiClient';
 import type { Session } from '../types/auth.types';
 import type {
@@ -14,6 +24,7 @@ import type {
   DailyAbsentResponse,
 } from '../types/attendance.types';
 
+/** Lấy danh sách toàn bộ ca làm việc đang được khai báo trong hệ thống. */
 export async function listShifts(token: string, signal?: AbortSignal): Promise<Shift[]> {
   return apiRequest<Shift[]>('/attendance/shifts', {
     method: 'GET',
@@ -22,6 +33,7 @@ export async function listShifts(token: string, signal?: AbortSignal): Promise<S
   });
 }
 
+/** Tạo mới một ca làm việc (giờ vào ca, giờ tan ca, thời gian ân hạn đi muộn, giờ nghỉ trưa). */
 export async function createShift(
   token: string,
   input: CreateShiftInput,
@@ -35,6 +47,7 @@ export async function createShift(
   });
 }
 
+/** Cập nhật cấu hình khung giờ, thời gian ân hạn hoặc cờ mặc định của một ca làm việc hiện có. */
 export async function updateShift(
   token: string,
   shiftId: string,
@@ -49,6 +62,7 @@ export async function updateShift(
   });
 }
 
+/** Xóa một ca làm việc chưa phát sinh ràng buộc lịch sử khỏi hệ thống. */
 export async function deleteShift(
   token: string,
   shiftId: string,
@@ -61,6 +75,11 @@ export async function deleteShift(
   });
 }
 
+/**
+ * Tra cứu nhật ký vào/ra ca của nhân viên.
+ * Ưu tiên lọc theo khoảng thời gian `range` (`fromDate`..`toDate`) nếu được truyền vào (dùng cho Báo cáo tuần/tháng);
+ * ngược lại lọc theo một ngày cụ thể `date` (`YYYY-MM-DD`).
+ */
 export async function listAttendanceLogs(
   token: string,
   date?: string,
@@ -82,6 +101,7 @@ export async function listAttendanceLogs(
   });
 }
 
+/** Lấy danh sách đơn nghỉ phép; nếu truyền `date` sẽ lọc các đơn có hiệu lực bao phủ ngày đó. */
 export async function listLeaves(
   token: string,
   date?: string,
@@ -95,6 +115,7 @@ export async function listLeaves(
   });
 }
 
+/** Gửi yêu cầu đăng ký nghỉ phép mới cho nhân viên (nghỉ phép năm, nghỉ ốm, công tác...). */
 export async function createLeave(
   token: string,
   input: CreateLeaveInput,
@@ -108,6 +129,7 @@ export async function createLeave(
   });
 }
 
+/** Hủy một đơn nghỉ phép đang còn hiệu lực (`PATCH /attendance/leaves/{id}/cancel`). */
 export async function cancelLeave(
   token: string,
   leaveId: string,
@@ -120,6 +142,7 @@ export async function cancelLeave(
   });
 }
 
+/** Hủy đơn nghỉ phép cũ và tạo đơn nghỉ phép mới thay thế trong một giao dịch nguyên tử (`POST /replace`). */
 export async function replaceLeave(
   token: string,
   leaveId: string,
@@ -134,6 +157,10 @@ export async function replaceLeave(
   });
 }
 
+/**
+ * Kích hoạt quy trình đối soát cuối ngày: tự động đánh dấu `ABSENT` (hoặc `ON_LEAVE` nếu có đơn duyệt)
+ * cho các nhân sự đang hoạt động chưa phát sinh lượt check-in nào trong ngày chỉ định.
+ */
 export async function markDailyAbsent(
   token: string,
   date?: string,
@@ -147,6 +174,7 @@ export async function markDailyAbsent(
   });
 }
 
+/** Điều chỉnh giờ vào/ra, ca làm hoặc trạng thái của một bản ghi chấm công đã tồn tại (bắt buộc kèm lý do kiểm toán). */
 export async function adjustAttendanceLog(
   token: string,
   logId: string,
@@ -161,6 +189,7 @@ export async function adjustAttendanceLog(
   });
 }
 
+/** Tạo mới bản ghi chấm công bổ sung thủ công (khi nhân viên quên quét mặt hoặc sự cố thiết bị cổng). */
 export async function createManualAttendanceLog(
   token: string,
   input: ManualAttendanceInput,
@@ -174,6 +203,7 @@ export async function createManualAttendanceLog(
   });
 }
 
+/** Hủy hoặc chuyển trạng thái bản ghi chấm công bị ghi nhận nhầm kèm lý do lưu vết audit. */
 export async function cancelAttendanceLog(
   token: string,
   logId: string,
@@ -188,6 +218,7 @@ export async function cancelAttendanceLog(
   });
 }
 
+/** Truy vấn nhật ký kiểm toán (Audit Trail) ghi lại mọi thao tác thêm/sửa/hủy công thủ công. */
 export async function listAttendanceAudits(
   token: string,
   params?: { employeeId?: string; fromDate?: string; toDate?: string },
@@ -233,6 +264,11 @@ export interface AttendanceEditPermission {
   reason?: string;
 }
 
+/**
+ * Đánh giá quyền chỉnh sửa / bổ sung công phía giao diện theo quy tắc nghiệp vụ:
+ * - Chỉ cho phép `ADMIN`, `HR`, `DEPT_LEAD` (riêng `DEPT_LEAD` chỉ sửa được nhân sự thuộc phòng mình).
+ * - Cấm chỉnh sửa ngày trong tương lai; dữ liệu thuộc các tuần trước tuần hiện tại chỉ `ADMIN` được phép can thiệp.
+ */
 export function evaluateAttendanceEditPermission(
   session: Session,
   workDate: string,

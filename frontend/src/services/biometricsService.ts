@@ -1,3 +1,13 @@
+/**
+ * @file biometricsService.ts
+ * @description Dịch vụ quản lý hồ sơ nhân sự, phòng ban và sinh trắc học khuôn mặt (kết hợp Backend .NET & Python AI).
+ *
+ * Luồng tích hợp hai tầng:
+ * 1. **Backend .NET (`/api/v1/biometrics/*`)**: Quản lý CRUD nhân viên, phòng ban, tải ảnh đại diện/ảnh mẫu lên kho đối tượng R2/MinIO và lưu vector đặc trưng 512 chiều vào PostgreSQL (`pgvector`).
+ * 2. **Python AI Service (`:8000/api/v1/face/*`)**: Chạy mô hình SCRFD + ArcFace để trích xuất vector khuôn mặt, kiểm tra trùng lặp danh tính sinh trắc và mô phỏng quét mặt qua cổng chấm công (Gate Check-in).
+ * 3. **Tối ưu băng thông phía trình duyệt**: Hàm `compressImageBlob` tự động thu nhỏ ảnh lớn từ webcam/điện thoại trước khi upload.
+ */
+
 import { apiRequest, apiFetch } from './apiClient';
 import type {
   Department,
@@ -11,6 +21,7 @@ import type {
   AiGateCheckinResponse,
 } from '../types/biometrics.types';
 
+/** Địa chỉ gốc của dịch vụ Python AI phục vụ trích xuất và so khớp khuôn mặt. */
 const AI_BASE_URL = import.meta.env.VITE_AI_SERVICE_URL || 'http://localhost:8000';
 
 /**
@@ -26,6 +37,7 @@ export async function compressImageBlob(
   if (typeof document === 'undefined' || typeof createImageBitmap === 'undefined') {
     return fileOrBlob;
   }
+  // Bỏ qua bước vẽ lại Canvas nếu ảnh đầu vào đã là JPEG nhỏ gọn (<= 140KB) để giữ nguyên chất lượng gốc
   if (fileOrBlob.size <= 140 * 1024 && fileOrBlob.type === 'image/jpeg') {
     return fileOrBlob;
   }
@@ -34,6 +46,7 @@ export async function compressImageBlob(
     const bitmap = await createImageBitmap(fileOrBlob);
     const { width, height } = bitmap;
     const maxSide = Math.max(width, height);
+    // Giữ nguyên tỷ lệ khung hình (aspect ratio), chỉ thu nhỏ khi cạnh dài nhất vượt ngưỡng maxDimension
     const scale = maxSide > maxDimension ? maxDimension / maxSide : 1;
     const targetW = Math.max(1, Math.round(width * scale));
     const targetH = Math.max(1, Math.round(height * scale));
@@ -62,6 +75,7 @@ export async function compressImageBlob(
   }
 }
 
+/** Lấy danh sách toàn bộ phòng ban trong công ty. */
 export async function listDepartments(token: string, signal?: AbortSignal): Promise<Department[]> {
   return apiRequest<Department[]>('/biometrics/departments', {
     method: 'GET',
@@ -70,6 +84,7 @@ export async function listDepartments(token: string, signal?: AbortSignal): Prom
   });
 }
 
+/** Tạo mới một phòng ban kèm mã định danh (`departmentCode`) và tên hiển thị. */
 export async function createDepartment(
   token: string,
   input: { departmentCode: string; departmentName: string; description?: string },
@@ -83,6 +98,7 @@ export async function createDepartment(
   });
 }
 
+/** Lấy danh sách hồ sơ nhân sự, hỗ trợ lọc theo `departmentId` cho Trưởng phòng hoặc bộ lọc UI. */
 export async function listEmployees(
   token: string,
   departmentId?: string,
@@ -96,6 +112,7 @@ export async function listEmployees(
   });
 }
 
+/** Truy vấn chi tiết hồ sơ và trạng thái đăng ký sinh trắc của một nhân viên theo `id`. */
 export async function getEmployee(
   token: string,
   id: string,
@@ -108,6 +125,7 @@ export async function getEmployee(
   });
 }
 
+/** Khởi tạo hồ sơ nhân viên mới (chưa bao gồm vector khuôn mặt — bước đăng ký mặt thực hiện nối tiếp). */
 export async function createEmployee(
   token: string,
   input: CreateEmployeeInput,
@@ -121,6 +139,7 @@ export async function createEmployee(
   });
 }
 
+/** Vô hiệu hóa mềm (Soft-delete / Nghỉ việc) nhân viên: ngừng nhận diện cổng nhưng vẫn bảo toàn lịch sử chấm công. */
 export async function deactivateEmployee(
   token: string,
   id: string,
@@ -136,6 +155,7 @@ export async function deactivateEmployee(
   );
 }
 
+/** Cập nhật thông tin hành chính (họ tên, email, số điện thoại, chức danh, phòng ban) của nhân viên. */
 export async function updateEmployee(
   token: string,
   id: string,
@@ -150,6 +170,7 @@ export async function updateEmployee(
   });
 }
 
+/** Xóa vĩnh viễn (Hard-delete) hồ sơ nhân sự và toàn bộ mẫu sinh trắc khỏi cơ sở dữ liệu — thao tác không thể hoàn tác. */
 export async function deleteEmployeePermanently(
   token: string,
   id: string,
@@ -162,6 +183,7 @@ export async function deleteEmployeePermanently(
   });
 }
 
+/** Kích hoạt lại tài khoản nhân sự từng bị vô hiệu hóa mềm. */
 export async function reactivateEmployee(
   token: string,
   id: string,
@@ -174,6 +196,7 @@ export async function reactivateEmployee(
   });
 }
 
+/** Lấy danh sách các mẫu vector và ảnh góc mặt đã đăng ký của một nhân viên cụ thể. */
 export async function listEmployeeSamples(
   token: string,
   employeeId: string,
@@ -189,6 +212,7 @@ export async function listEmployeeSamples(
   );
 }
 
+/** Lưu một vector đặc trưng khuôn mặt (512 float) gắn với góc chụp (`FRONTAL`, `LEFT`, `RIGHT`...) vào hồ sơ nhân viên. */
 export async function registerBiometricVector(
   token: string,
   employeeId: string,
@@ -206,6 +230,7 @@ export async function registerBiometricVector(
   );
 }
 
+/** Nén ảnh tới cạnh tối đa 720px và tải lên làm ảnh đại diện (`avatarUrl`) cho nhân viên. */
 export async function uploadEmployeeAvatar(
   token: string,
   employeeId: string,
@@ -229,6 +254,7 @@ export async function uploadEmployeeAvatar(
   return response.json() as Promise<BiometricMediaUploadResponse>;
 }
 
+/** Tải ảnh chụp mẫu khuôn mặt theo tư thế (`poseLabel`) lên kho đối tượng để đối chiếu hậu kiểm sinh trắc. */
 export async function uploadBiometricSampleImage(
   token: string,
   employeeId: string,
@@ -257,6 +283,13 @@ export async function uploadBiometricSampleImage(
 // AI Service APIs (Port 8000)
 // ==========================================
 
+/**
+ * Gửi khung hình tới Python AI Service để phát hiện khuôn mặt, kiểm tra chất lượng ảnh (độ mờ, ánh sáng, góc nghiêng)
+ * và trích xuất vector nhúng ArcFace 512 chiều.
+ *
+ * Lưu ý đặc biệt: Khi ảnh không đạt chuẩn sinh trắc (không thấy mặt, có nhiều mặt, bị lóa...), FastAPI trả `HTTP 422`
+ * kèm object chẩn đoán chi tiết trong `detail`; hàm sẽ trả nguyên object này về UI để hiển thị hướng dẫn chụp lại thay vì ném lỗi chung.
+ */
 export async function extractFaceFeatures(
   file: File | Blob,
   signal?: AbortSignal
@@ -300,6 +333,13 @@ export async function extractFaceFeatures(
   return response.json() as Promise<AiExtractFeaturesResponse>;
 }
 
+/**
+ * Đối chiếu vector khuôn mặt mới với tập hồ sơ hiện có để ngăn chặn gian lận đăng ký 1 khuôn mặt cho 2 mã nhân viên khác nhau.
+ *
+ * @param newEmbedding Vector 512 chiều vừa trích xuất.
+ * @param existingRecords Danh sách vector hiện có trong hệ thống để tính độ tương đồng Cosine.
+ * @param threshold Ngưỡng tương đồng cảnh báo trùng lặp (mặc định `0.65`).
+ */
 export async function verifyDuplicateFace(
   newEmbedding: number[],
   existingRecords: Array<{ employee_id: string; embedding: number[] }>,
@@ -325,6 +365,10 @@ export async function verifyDuplicateFace(
   return response.json() as Promise<AiVerifyDuplicateResponse>;
 }
 
+/**
+ * Gửi ảnh chụp từ webcam/camera cổng vào endpoint nhận diện chấm công trực tiếp (`gate-checkin`) của AI Service.
+ * AI Service sẽ tự động so khớp vector, kiểm tra chống giả mạo (liveness/anti-spoofing) và đẩy kết quả chấm công sang Backend .NET.
+ */
 export async function testGateCheckin(
   file: File | Blob,
   gateCameraId = 'GATE_MAIN_CAM_01',

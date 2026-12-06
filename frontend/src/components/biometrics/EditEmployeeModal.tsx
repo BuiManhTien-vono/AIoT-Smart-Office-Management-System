@@ -1,3 +1,11 @@
+/**
+ * @file EditEmployeeModal.tsx
+ * @description Hộp thoại cập nhật hồ sơ hành chính và trạng thái làm việc của nhân sự hiện có.
+ *
+ * Giữ cố định mã định danh `employeeCode` (chỉ đọc) để bảo toàn khóa tham chiếu liên phân hệ,
+ * đồng bộ lại state biểu mẫu mỗi khi prop `employee` thay đổi và chuẩn hóa chữ thường cho địa chỉ email trước khi gửi API `PUT`.
+ */
+
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from '../common/Icon';
 import type { Department, Employee, UpdateEmployeeInput } from '../../types/biometrics.types';
