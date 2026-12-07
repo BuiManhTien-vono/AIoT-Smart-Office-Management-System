@@ -291,7 +291,7 @@ export function LiveGateCheckinCard() {
     };
   }, [useWebcam, scanMode, isScanning, scanFrame]);
 
-  // Manual File Upload
+  // Xử lý tải ảnh chấm công thủ công từ máy tính (dùng khi không có webcam hoặc để kiểm thử)
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -299,6 +299,7 @@ export function LiveGateCheckinCard() {
     void scanFrame(file, true);
   };
 
+  // Trích xuất điểm thực thể sống (MiniFASNet-V2) và trạng thái khớp danh tính từ phản hồi AI
   const livenessScore = result?.liveness?.real_score ?? result?.liveness_score ?? 0;
   const isReal =
     result?.status === 'CHECKED_IN_OUT'
@@ -307,7 +308,7 @@ export function LiveGateCheckinCard() {
   const isMatched =
     Boolean(result?.identification?.isMatched) || result?.status === 'CHECKED_IN_OUT';
 
-  // Dynamic Border Color for Oval Guide
+  // Chọn màu viền khung oval theo 5 trạng thái nhận diện trực quan cho người đứng trước Kiosk
   const getGuideBorderColor = () => {
     switch (scanStatus) {
       case 'SUCCESS':

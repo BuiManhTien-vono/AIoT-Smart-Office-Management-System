@@ -31,12 +31,14 @@ interface Props {
   onBatchAction: (input: BatchSeatActionInput) => Promise<void>
 }
 
+/** Bảng quản lý hàng loạt vị trí bàn làm việc kèm thanh tác vụ nổi khi chọn nhiều dòng. */
 export function BatchSeatManagerView({
   seats,
   cameras,
   onSelectSeat,
   onBatchAction,
 }: Props) {
+  // Tập ID bàn đang được tick chọn, các bộ lọc hiện tại và trạng thái thực thi batch
   const [selectedSeatIds, setSelectedSeatIds] = useState<Set<string>>(new Set())
   const [searchQuery, setSearchQuery] = useState('')
   const [filterCameraId, setFilterCameraId] = useState<string>('ALL')
@@ -128,6 +130,7 @@ export function BatchSeatManagerView({
     }
   }
 
+  // Kiểm tra đã chọn toàn bộ các dòng đang khớp bộ lọc hiện tại hay chưa (đồng bộ checkbox tiêu đề)
   const isAllSelected = filteredSeats.length > 0 && filteredSeats.every(s => selectedSeatIds.has(s.id))
 
   return (

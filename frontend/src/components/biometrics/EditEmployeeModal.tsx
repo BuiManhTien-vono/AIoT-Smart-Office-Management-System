@@ -30,6 +30,7 @@ export function EditEmployeeModal({
 }: EditEmployeeModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
 
+  // State biểu mẫu hồ sơ nhân sự và ảnh đại diện tạm (preview trước khi upload lên R2)
   const [fullName, setFullName] = useState<string>('');
   const [email, setEmail] = useState<string>('');
   const [phone, setPhone] = useState<string>('');
@@ -41,7 +42,7 @@ export function EditEmployeeModal({
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Sync initial state when employee prop changes
+  // Nạp lại dữ liệu biểu mẫu mỗi khi chuyển sang nhân viên khác
   useEffect(() => {
     if (employee) {
       setFullName(employee.fullName || '');
@@ -55,6 +56,7 @@ export function EditEmployeeModal({
     }
   }, [employee]);
 
+  // Giải phóng blob URL tạm trên trình duyệt khi đổi ảnh hoặc đóng modal để tránh rò rỉ RAM
   useEffect(() => {
     return () => {
       if (avatarPreviewUrl && avatarPreviewUrl.startsWith('blob:')) {
@@ -63,7 +65,7 @@ export function EditEmployeeModal({
     };
   }, [avatarPreviewUrl]);
 
-  // Modal open/close sync
+  // Đồng bộ trạng thái đóng/mở của thẻ native <dialog> theo prop isOpen
   useEffect(() => {
     const el = dialogRef.current;
     if (isOpen) {
@@ -73,6 +75,10 @@ export function EditEmployeeModal({
     }
   }, [isOpen]);
 
+  /**
+   * Kiểm tra dữ liệu đầu vào, gửi PUT cập nhật hồ sơ hành chính lên Backend,
+   * sau đó tải ảnh đại diện mới lên Cloudflare R2 (nếu người dùng có chọn tệp ảnh).
+   */
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!employee) return;

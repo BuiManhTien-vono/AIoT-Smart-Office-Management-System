@@ -47,6 +47,7 @@ function normalizeCameraStreamSource(src: string): string {
   return s
 }
 
+/** Thanh bên liệt kê, thêm/sửa/xóa camera và tải ảnh hiệu chuẩn góc máy lên lưu trữ đối tượng. */
 export function CameraManagementPanel({
   cameras,
   selectedCameraId,
@@ -58,27 +59,27 @@ export function CameraManagementPanel({
   token,
   loading = false,
 }: Props) {
-  // Modal states
+  // Trạng thái mở/đóng các hộp thoại CRUD và menu dấu 3 chấm của từng camera
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
   const [editingCamera, setEditingCamera] = useState<CameraModel | null>(null)
   const [deletingCamera, setDeletingCamera] = useState<CameraModel | null>(null)
   const [openMenuCameraId, setOpenMenuCameraId] = useState<string | null>(null)
 
-  // Upload state
+  // Trạng thái tải ảnh hiệu chuẩn khung hình mẫu
   const [isUploading, setIsUploading] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
 
-  // Form states
+  // Trạng thái chung khi gửi form tạo/sửa/xóa camera
   const [formSubmitting, setFormSubmitting] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
 
-  // Create form fields
+  // Trường nhập liệu cho form Tạo mới camera
   const [cameraCode, setCameraCode] = useState('')
   const [cameraName, setCameraName] = useState('')
   const [streamSource, setStreamSource] = useState('')
   const [cameraType, setCameraType] = useState<CameraType>('DESK')
 
-  // Edit form fields
+  // Trường nhập liệu cho form Chỉnh sửa camera
   const [editName, setEditName] = useState('')
   const [editStream, setEditStream] = useState('')
   const [editType, setEditType] = useState<CameraType>('DESK')
@@ -86,7 +87,7 @@ export function CameraManagementPanel({
 
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  // Close 3-dots dropdown when clicking outside
+  // Tự động đóng menu tùy chọn 3 chấm khi người dùng bấm ra ngoài
   useEffect(() => {
     function handleClickOutside() {
       setOpenMenuCameraId(null)
@@ -99,7 +100,7 @@ export function CameraManagementPanel({
 
   const selectedCamera = cameras.find(c => c.id === selectedCameraId) ?? null
 
-  // Open Edit Modal
+  // Mở hộp thoại chỉnh sửa và nạp sẵn thông tin hiện tại của camera
   function handleOpenEdit(cam: CameraModel) {
     setEditingCamera(cam)
     setEditName(cam.cameraName)
@@ -109,13 +110,13 @@ export function CameraManagementPanel({
     setFormError(null)
   }
 
-  // Open Delete Dialog
+  // Mở hộp thoại xác nhận xóa camera
   function handleOpenDelete(cam: CameraModel) {
     setDeletingCamera(cam)
     setFormError(null)
   }
 
-  // Submit Create Camera
+  // Gửi yêu cầu tạo camera mới (chuẩn hóa mã in hoa và đuôi /video cho IP Webcam)
   async function handleCreateCamera(e: FormEvent) {
     e.preventDefault()
     if (!cameraCode.trim() || !cameraName.trim() || !streamSource.trim()) {
@@ -147,7 +148,7 @@ export function CameraManagementPanel({
     }
   }
 
-  // Submit Update Camera
+  // Gửi yêu cầu cập nhật thông tin và trạng thái trực tuyến của camera
   async function handleUpdateCamera(e: FormEvent) {
     e.preventDefault()
     if (!editingCamera) return
@@ -176,7 +177,7 @@ export function CameraManagementPanel({
     }
   }
 
-  // Submit Delete Camera
+  // Gửi yêu cầu xóa vĩnh viễn camera khỏi hệ thống
   async function handleDeleteCamera() {
     if (!deletingCamera) return
 
@@ -195,7 +196,7 @@ export function CameraManagementPanel({
     }
   }
 
-  // Upload calibration frame
+  // Tải ảnh hiệu chuẩn góc máy: hiển thị preview cục bộ trước, sau đó đồng bộ URL Presigned từ Backend
   async function handleFileUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (!file || !selectedCamera) return
@@ -203,7 +204,7 @@ export function CameraManagementPanel({
     setIsUploading(true)
     setUploadError(null)
 
-    // Set local preview immediately
+    // Hiển thị ảnh cục bộ ngay lập tức (Optimistic Preview) để người dùng vẽ vùng không phải chờ
     const localUrl = URL.createObjectURL(file)
     onCalibrationUploaded(selectedCamera, localUrl)
 

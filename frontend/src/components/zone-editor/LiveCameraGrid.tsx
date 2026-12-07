@@ -22,6 +22,7 @@ interface Props {
   onInspectCamera: (camera: Camera) => void
 }
 
+/** Chuẩn hóa đường dẫn luồng IP Webcam (`:8080`) và DroidCam (`:4747`) bằng cách tự nối hậu tố `/video`. */
 function getEffectiveStreamUrl(source: string): string {
   const s = source.trim()
   if (!s) return ''
@@ -30,6 +31,7 @@ function getEffectiveStreamUrl(source: string): string {
   return s
 }
 
+/** Thẻ xem trước một camera trong lưới LiveGrid kèm lớp phủ Canvas mini vẽ các vùng bàn đã lưu. */
 function LiveGridCard({
   camera,
   cameraSeats,
@@ -46,6 +48,7 @@ function LiveGridCard({
   const webcamStreamRef = useRef<MediaStream | null>(null)
   const [webcamError, setWebcamError] = useState(false)
 
+  // Phân loại nguồn phát để chọn đúng cơ chế render: Webcam WebRTC, video file/demo hay HTTP MJPEG
   const rawSource = (camera.streamSource || '').trim()
   const effectiveSource = getEffectiveStreamUrl(rawSource)
 
@@ -291,6 +294,7 @@ function LiveGridCard({
   )
 }
 
+/** Lưới xem nhanh toàn bộ camera trong trang thiết lập vùng nhận diện; nhấp đúp thẻ để mở bàn vẽ chi tiết. */
 export function LiveCameraGrid({
   cameras,
   allSeats,

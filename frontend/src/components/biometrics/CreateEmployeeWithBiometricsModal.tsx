@@ -156,6 +156,7 @@ export function CreateEmployeeWithBiometricsModal({
     }
   }, [stopCamera]);
 
+  // Mở/đóng hộp thoại và đặt lại toàn bộ trạng thái Wizard về Bước 1 mỗi khi hiển thị lại
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -179,6 +180,7 @@ export function CreateEmployeeWithBiometricsModal({
     };
   }, [isOpen, stopCamera]);
 
+  // Chỉ bật webcam khi người dùng đang ở Bước 2 (quét mặt) và tắt ngay khi quay về Bước 1
   useEffect(() => {
     if (currentStep === 2 && useCamera) {
       void startCamera();
@@ -187,7 +189,7 @@ export function CreateEmployeeWithBiometricsModal({
     }
   }, [currentStep, useCamera, startCamera, stopCamera]);
 
-  // Grab video frame as Blob
+  // Chụp 1 khung hình JPEG (chất lượng 0.95) từ luồng webcam để gửi sang AI trích xuất vector
   const grabFrameBlob = useCallback((): Promise<Blob | null> => {
     return new Promise((resolve) => {
       if (!videoRef.current || videoRef.current.readyState < 2) {
@@ -367,7 +369,13 @@ export function CreateEmployeeWithBiometricsModal({
     }
   };
 
-  // Complete Registration
+  /**
+   * Hoàn tất đăng ký hồ sơ + sinh trắc học theo đúng 4 bước nối tiếp sang Backend .NET:
+   * 1) Tạo hồ sơ nhân viên (hoặc tái sử dụng hồ sơ chưa có vector nếu lần trước lỗi giữa chừng).
+   * 2) Tải ảnh mẫu góc FRONTAL lên Cloudflare R2 -> nhận sampleImageKey.
+   * 3) Tải ảnh đại diện avatar.jpg lên Cloudflare R2 -> cập nhật avatar_object_key.
+   * 4) Lưu vector 512 chiều vào PostgreSQL (có kiểm tra chống trùng khuôn mặt > 85%).
+   */
   const handleCompleteRegistration = async () => {
     if (!empCode || !fullName || !deptId) {
       setError('Vui lòng điền đủ các thông tin bắt buộc của nhân viên.');

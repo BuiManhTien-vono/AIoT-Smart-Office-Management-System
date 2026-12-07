@@ -39,6 +39,7 @@ interface Props {
   token: string
 }
 
+/** Khung nhập thuộc tính vùng bàn (mã, tên, loại vùng, nhân viên gán) và danh sách bàn thuộc camera đang chọn. */
 export function SeatConfigSidebar({
   selectedCamera,
   seats,
@@ -50,6 +51,7 @@ export function SeatConfigSidebar({
   onClearPolygon,
   token,
 }: Props) {
+  // Các trường dữ liệu của form cấu hình bàn đang chọn hoặc chuẩn bị tạo mới
   const [seatCode, setSeatCode] = useState('')
   const [seatName, setSeatName] = useState('')
   const [zoneType, setZoneType] = useState<ZoneType>('WORK_DESK')
@@ -60,7 +62,7 @@ export function SeatConfigSidebar({
   const [deletingSeat, setDeletingSeat] = useState<Seat | null>(null)
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
 
-  // Load employees for assignment
+  // Nạp danh sách nhân viên đang hoạt động thuộc phòng ban của camera để chọn gán chỗ ngồi
   useEffect(() => {
     let ignore = false
     listEmployees(token, selectedCamera?.departmentId || undefined)
@@ -106,7 +108,7 @@ export function SeatConfigSidebar({
     }
   }, [allSeats, seats])
 
-  // Populate form when selectedSeat changes
+  // Nạp lại dữ liệu form khi chọn một bàn có sẵn, hoặc tự điền mã gợi ý mới khi chuyển sang chế độ tạo bàn
   useEffect(() => {
     if (selectedSeat) {
       setSeatCode(selectedSeat.seatCode)
@@ -123,6 +125,7 @@ export function SeatConfigSidebar({
     }
   }, [selectedSeat, getNextSuggestedSeat])
 
+  // Đặt lại trạng thái chọn và đa giác hiện tại để bắt đầu khoanh một vị trí bàn mới
   function handleStartNewSeat() {
     onSelectSeat(null)
     onClearPolygon()
@@ -137,6 +140,7 @@ export function SeatConfigSidebar({
     })
   }
 
+  // Kiểm tra hợp lệ (>= 3 đỉnh, không trùng mã) rồi gọi API tạo mới hoặc cập nhật đa giác bàn
   async function handleSaveSeat(e: FormEvent) {
     e.preventDefault()
     if (!selectedCamera) {
@@ -167,7 +171,7 @@ export function SeatConfigSidebar({
 
     try {
       if (selectedSeat) {
-        // Update existing seat polygon
+        // Cập nhật tọa độ đa giác, nhân viên gán và loại vùng cho bàn đã tồn tại
         await updateSeatPolygon(token, selectedSeat.id, {
           polygonPoints: currentPolygon,
           assignedEmployeeId: assignedEmployeeId ? assignedEmployeeId : null,
@@ -175,7 +179,7 @@ export function SeatConfigSidebar({
         })
         setFeedback({ type: 'success', message: `Đã cập nhật đa giác bàn ${seatCode} thành công!` })
       } else {
-        // Create new seat
+        // Tạo mới vị trí bàn làm việc trong cơ sở dữ liệu
         const createdCode = seatCode.trim().toUpperCase()
         await createSeat(token, {
           seatCode: createdCode,
@@ -200,6 +204,7 @@ export function SeatConfigSidebar({
     }
   }
 
+  // Xóa vĩnh viễn một vị trí bàn và dọn vùng chọn nếu đúng bàn đang mở
   async function handleDeleteSeat(seat: Seat) {
     setIsSaving(true)
     setFeedback(null)

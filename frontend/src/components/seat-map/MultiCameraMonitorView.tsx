@@ -83,6 +83,11 @@ interface CameraScreenCardProps {
   onSelectSeat?: (seat: Seat) => void
 }
 
+/**
+ * Khung màn hình độc lập cho từng camera trong CCTV Wall:
+ * tự động chọn nguồn phát phù hợp (Webcam/Video/HTTP MJPEG/Ảnh hiệu chuẩn), chạy AI RT-DETR tùy chọn,
+ * và vẽ lớp phủ Canvas cho đa giác ghế ngồi + bounding box đầu người.
+ */
 function CameraScreenCard({
   camera,
   camSeats,
@@ -111,6 +116,7 @@ function CameraScreenCard({
   const [useDemoFallback, setUseDemoFallback] = useState(false)
   const [webcamRetryTick, setWebcamRetryTick] = useState(0)
 
+  // Phân loại nguồn luồng đầu vào để chọn thẻ `<video>`, `<img>` hay WebRTC `getUserMedia`
   const isAiRunning = (globalAiEnabled || localAiEnabled) && camera.isOnline
 
   const rawSource = (camera.streamSource || '').trim()
@@ -446,6 +452,7 @@ function CameraScreenCard({
     }
   }, [camSeats, detectedHeads, hoveredSeatId, highlightedSeatId, isAiRunning, localSeatStates, showPolygons])
 
+  // Chuyển tọa độ chuột trên Canvas sang hệ chuẩn hóa [0..1] và duyệt ngược để ưu tiên vùng vẽ sau cùng
   const getSeatAtCanvasEvent = useCallback(
     (e: React.MouseEvent<HTMLCanvasElement>): Seat | null => {
       const canvas = canvasRef.current
@@ -800,6 +807,7 @@ function CameraScreenCard({
   )
 }
 
+/** Bàn điều khiển tường đa camera hỗ trợ lọc loại camera, bật/tắt AI đồng loạt và đổi bố cục lưới. */
 export function MultiCameraMonitorView({
   cameras,
   seats,
@@ -811,6 +819,7 @@ export function MultiCameraMonitorView({
   const [layout, setLayout] = useState<GridLayout>('auto')
   const [focusedCameraId, setFocusedCameraId] = useState<string | null>(focusCameraId ?? null)
 
+  // Đồng bộ camera đang phóng to khi trang cha truyền `focusCameraId` mới (ví dụ khi tìm kiếm bàn)
   useEffect(() => {
     if (focusCameraId !== undefined) {
       setFocusedCameraId(focusCameraId)
@@ -862,6 +871,7 @@ export function MultiCameraMonitorView({
     return map
   }, [seats])
 
+  // Yêu cầu xác nhận trước khi đưa toàn bộ bàn thuộc một camera về trạng thái EMPTY
   const handleResetCamera = async (code: string) => {
     if (!onResetCamera) return
     const confirmed = window.confirm(

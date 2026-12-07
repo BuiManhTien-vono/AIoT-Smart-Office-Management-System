@@ -21,6 +21,7 @@ import { Icon } from './Icon'
 import type { IconName } from './Icon'
 import './MainLayout.css'
 
+/** Cấu hình một mục liên kết hiển thị trên thanh điều hướng bên trái (Sidebar). */
 export type NavigationLink = {
   path: string
   label: string
@@ -28,11 +29,13 @@ export type NavigationLink = {
   description?: string
 }
 
+/** Trạng thái kết nối của từng dịch vụ phụ thuộc (Backend .NET / Python AI). */
 type Health = {
   status: 'checking' | 'online' | 'offline'
   checkedAt: Date | null
 }
 
+// Bộ định dạng ngày giờ cố định theo múi giờ văn phòng Việt Nam (UTC+7)
 const officeZone = 'Asia/Ho_Chi_Minh'
 const timeFormat = new Intl.DateTimeFormat('vi-VN', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: officeZone,
@@ -65,6 +68,7 @@ async function getHealth(url: string, signal: AbortSignal): Promise<Health> {
   }
 }
 
+/** Viên thuốc trạng thái hiển thị đèn báo xanh/đỏ/đang kiểm tra cho một dịch vụ. */
 function HealthPill({ label, health }: { label: string; health: Health }) {
   const text = health.status === 'checking' ? 'Đang kiểm tra' : health.status === 'online' ? 'Kết nối' : 'Chưa kết nối'
   return <div className={`health-pill health-${health.status}`} title={health.checkedAt ? `${label} · Kiểm tra lúc ${timeFormat.format(health.checkedAt)} (UTC+7)` : `${label} · Chưa kiểm tra`}>
@@ -94,6 +98,7 @@ function Notifications() {
   const container = useRef<HTMLDivElement>(null)
   const bell = useRef<HTMLButtonElement>(null)
 
+  // Đăng ký lắng nghe 3 kênh cảnh báo thời gian thực từ SignalR và giữ tối đa 20 mục mới nhất
   useEffect(() => {
     const unsubAbsence = signalrService.onProlongedAbsence((event: ProlongedAbsenceAlertEvent) => {
       const durationText = event.awayDurationSeconds < 60
@@ -125,6 +130,7 @@ function Notifications() {
     })
 
     const unsubSecurity = signalrService.onSecurityAlert((event: SecurityAlertEvent) => {
+      // Bỏ qua mức thông tin OT hợp lệ (LEVEL_1_OT) để tránh gây nhiễu trung tâm cảnh báo
       if (event.alertLevel === 'LEVEL_1_OT') {
         return
       }
@@ -162,6 +168,7 @@ function Notifications() {
     }
   }, [])
 
+  // Đóng panel thông báo khi bấm ra ngoài hoặc nhấn phím Escape
   useEffect(() => {
     if (!open) return
     const closeOnOutside = (event: MouseEvent) => {
@@ -251,6 +258,7 @@ function Notifications() {
   )
 }
 
+/** Khung vỏ giao diện chính bao gồm Sidebar, Topbar, Health Check, Đồng hồ và vùng nội dung trang. */
 export function MainLayout({ session, links, path, onLogout, children }: {
   session: Session
   links: readonly NavigationLink[]
@@ -258,8 +266,10 @@ export function MainLayout({ session, links, path, onLogout, children }: {
   onLogout: () => void
   children: ReactNode
 }) {
+  // Trạng thái thu gọn sidebar desktop và quản lý tooltip khi nhấn Escape
   const [compact, setCompact] = useState(false)
   const [dismissedTooltip, setDismissedTooltip] = useState<string | null>(null)
+  // Đồng hồ văn phòng và trạng thái kết nối của 2 dịch vụ cốt lõi
   const [now, setNow] = useState(() => new Date())
   const [backend, setBackend] = useState<Health>({ status: 'checking', checkedAt: null })
   const [ai, setAi] = useState<Health>({ status: 'checking', checkedAt: null })
@@ -287,6 +297,7 @@ export function MainLayout({ session, links, path, onLogout, children }: {
     if (!controller.signal.aborted) setChecking(false)
   }, [])
 
+  // Chạy kiểm tra sức khỏe dịch vụ ngay khi mở ứng dụng và hủy nếu unmount
   useEffect(() => {
     const lifetime = new AbortController()
     queueMicrotask(() => {
@@ -298,15 +309,18 @@ export function MainLayout({ session, links, path, onLogout, children }: {
     }
   }, [checkServices])
 
+  // Cập nhật đồng hồ thời gian thực mỗi giây
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 1000)
     return () => window.clearInterval(timer)
   }, [])
 
+  // Tự động đóng ngăn kéo điều hướng mobile mỗi khi chuyển trang
   useEffect(() => {
     drawer.current?.close()
   }, [path])
 
+  // Đóng ngăn kéo mobile nếu người dùng phóng to cửa sổ sang kích thước desktop (>= 1024px)
   useEffect(() => {
     const desktop = window.matchMedia('(min-width: 1024px)')
     const closeOnDesktop = () => {
@@ -316,6 +330,7 @@ export function MainLayout({ session, links, path, onLogout, children }: {
     return () => desktop.removeEventListener('change', closeOnDesktop)
   }, [])
 
+  // Dùng chung nội dung thanh điều hướng cho cả Sidebar desktop và `<dialog>` ngăn kéo trên mobile
   const sidebarContent = (mobile = false) => <>
     <div className="shell-brand-row">
       <a href="#/dashboard" className="shell-brand" aria-label="Smart Office · Tổng quan" title="Smart Office · Tổng quan" onClick={() => drawer.current?.close()}>

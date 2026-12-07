@@ -21,6 +21,7 @@ interface Props {
   onBusyChange: (busy: boolean) => void
 }
 
+/** Thanh nút mở popover xác nhận và tải xuống báo cáo chấm công dạng tệp CSV. */
 export function ExportCsvToolbar({ session, filters, periodLabel, scopeLabel, disabled, onBusyChange }: Props) {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -30,7 +31,9 @@ export function ExportCsvToolbar({ session, filters, periodLabel, scopeLabel, di
   const menuRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
 
+  // Hủy request tải CSV nếu component bị gỡ khỏi màn hình khi đang tải
   useEffect(() => () => controller.current?.abort(), [])
+  // Đóng popover khi người dùng bấm ra ngoài vùng nút và menu
   useEffect(() => {
     if (!open) return
     function closeOutside(event: PointerEvent) {
@@ -40,6 +43,7 @@ export function ExportCsvToolbar({ session, filters, periodLabel, scopeLabel, di
     return () => document.removeEventListener('pointerdown', closeOutside)
   }, [open])
 
+  // Gọi API xuất CSV với cơ chế single-flight (chặn nhấn đúp khi đang tải)
   async function exportCsv() {
     if (controller.current || disabled) return
     const currentController = new AbortController()

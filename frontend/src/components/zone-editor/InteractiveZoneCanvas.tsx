@@ -75,6 +75,7 @@ function isPointInPolygon(px: number, py: number, polygon: PolygonPoint[]): bool
   return inside
 }
 
+/** Bàn vẽ đa giác tương tác trên khung hình camera, hỗ trợ chấm điểm, chốt vùng và kiểm thử AI RT-DETR trực tiếp. */
 export function InteractiveZoneCanvas({
   backgroundImageUrl,
   streamSource,
@@ -99,7 +100,7 @@ export function InteractiveZoneCanvas({
   const [imageLoaded, setImageLoaded] = useState(false)
   const [imgElement, setImgElement] = useState<HTMLImageElement | null>(null)
 
-  // AI Testing State (On-demand single scan vs Realtime continuous monitoring)
+  // Trạng thái chạy kiểm thử AI (quét đơn lẻ theo yêu cầu hoặc vòng lặp giám sát thời gian thực)
   const [isRunningAi, setIsRunningAi] = useState(false)
   const [isRealtimeAiActive, setIsRealtimeAiActive] = useState(false)
   const [aiResult, setAiResult] = useState<DetectPreviewResponse | null>(null)
@@ -195,7 +196,7 @@ export function InteractiveZoneCanvas({
     }
   }, [])
 
-  // Hotkey notice toast
+  // Thông báo nổi ngắn gọn khi thao tác phím tắt hoặc chốt đa giác
   const [toastMessage, setToastMessage] = useState<string | null>(null)
   const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -207,7 +208,7 @@ export function InteractiveZoneCanvas({
     }, 2500)
   }, [])
 
-  // View mode: Live stream vs Static calibration frame
+  // Chế độ hiển thị nền: luồng trực tiếp (LIVE) hoặc ảnh hiệu chuẩn tĩnh (STATIC)
   const isStreamAvailable = !!streamSource && (
     streamSource.startsWith('http://') ||
     streamSource.startsWith('https://') ||
@@ -216,7 +217,7 @@ export function InteractiveZoneCanvas({
   )
   const [viewMode, setViewMode] = useState<'LIVE' | 'STATIC'>('LIVE')
 
-  // Load static background image
+  // Tải ảnh hiệu chuẩn tĩnh (ưu tiên có crossOrigin để chụp được bằng Canvas; fallback không CORS nếu server không cấp)
   useEffect(() => {
     if (!backgroundImageUrl) {
       setImgElement(null)
@@ -246,6 +247,7 @@ export function InteractiveZoneCanvas({
     }
   }, [backgroundImageUrl])
 
+  /** Chuẩn hóa đường dẫn IP Webcam (`:8080`) / DroidCam (`:4747`) bằng cách tự nối `/video`. */
   function getEffectiveStreamUrl(source: string): string {
     const s = source.trim()
     if (!s) return ''
@@ -277,7 +279,7 @@ export function InteractiveZoneCanvas({
     trimmedSource && (trimmedSource.startsWith('http://') || trimmedSource.startsWith('https://'))
   )
 
-  // Handle local webcam if streamSource === '0'
+  // Mở Webcam cục bộ qua WebRTC khi nguồn camera là `'0'` hoặc chứa từ khóa `'webcam'`
   useEffect(() => {
     if (viewMode !== 'LIVE' || !streamSource || isVideoFile) return
     const trimmed = streamSource.trim().toLowerCase()
@@ -304,7 +306,7 @@ export function InteractiveZoneCanvas({
     }
   }, [viewMode, streamSource, isVideoFile])
 
-  // Reset video source when switching to a video file
+  // Chuyển nguồn thẻ `<video>` sang tệp video mẫu khi ở chế độ LIVE với video file
   useEffect(() => {
     if (viewMode === 'LIVE' && isVideoFile && videoRef.current && videoUrl) {
       videoRef.current.srcObject = null
@@ -313,7 +315,7 @@ export function InteractiveZoneCanvas({
     }
   }, [viewMode, isVideoFile, videoUrl])
 
-  // Canvas drawing loop
+  // Hàm vẽ lại toàn bộ Canvas theo 4 lớp: Ảnh nền tĩnh -> Các vùng bàn đã lưu (4 trạng thái FSM) -> Đa giác đang vẽ -> Box AI
   const redraw = useCallback(() => {
     const canvas = canvasRef.current
     if (!canvas) return
@@ -620,7 +622,7 @@ export function InteractiveZoneCanvas({
     redraw()
   }, [redraw])
 
-  // Mouse event handlers
+  // Xử lý click chuột trên Canvas: tự khép vùng nếu bấm gần đỉnh đầu (< 18px), chọn bàn cũ hoặc thêm đỉnh mới
   function handleCanvasClick(e: React.MouseEvent<HTMLCanvasElement>) {
     if (isReadOnly) return
     const canvas = canvasRef.current
@@ -686,12 +688,14 @@ export function InteractiveZoneCanvas({
     setMousePos(null)
   }
 
+  // Hoàn tác đỉnh vừa chấm cuối cùng (phím tắt 'u')
   const handleUndoVertex = useCallback(() => {
     if (currentPolygon.length === 0) return
     setIsZoneCommitted(false)
     onPolygonChange(currentPolygon.slice(0, -1))
   }, [currentPolygon, onPolygonChange])
 
+  // Xóa toàn bộ đa giác đang vẽ để bắt đầu lại (phím tắt 'r' hoặc 'Esc')
   const handleClearPolygon = useCallback(() => {
     setIsZoneCommitted(false)
     setMousePos(null)
@@ -914,7 +918,7 @@ export function InteractiveZoneCanvas({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [handleCommitCurrentZone, handleStartOrToggleMonitoring, handleUndoVertex, handleClearPolygon, showToast])
 
-  // Capture current live frame into a file
+  // Chụp khung hình trực tiếp hiện tại từ Webcam hoặc luồng IP thành tệp JPEG để lưu làm ảnh nền hiệu chuẩn
   async function handleCaptureCurrentFrame() {
     if (!onCaptureSnapshot) return
     setAiError(null)

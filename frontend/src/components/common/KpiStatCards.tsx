@@ -19,6 +19,7 @@ export interface KpiStat {
   tone: 'info' | 'success' | 'warning' | 'danger'
 }
 
+// Biểu tượng đại diện tương ứng với từng mức sắc thái cảnh báo của thẻ KPI
 const metricIcons = {
   info: Users,
   success: UserCheck,
@@ -26,6 +27,7 @@ const metricIcons = {
   danger: ShieldWarning,
 }
 
+/** Hiển thị dải thẻ KPI; tự động chuyển sang lưới 6 cột khi có từ 5 chỉ số trở lên. */
 export function KpiStatCards({ stats }: { stats: KpiStat[] }) {
   const isSixColumns = stats.length >= 5
 

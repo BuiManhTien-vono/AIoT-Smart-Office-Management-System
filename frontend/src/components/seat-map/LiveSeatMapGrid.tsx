@@ -25,8 +25,10 @@ interface Props {
   onSelectSeat?: (seat: Seat) => void
 }
 
+/** Chế độ lọc chip trạng thái trên lưới sơ đồ chỗ ngồi (`RESTRICTED` tách riêng khu vực an ninh). */
 type FilterState = 'ALL' | SeatState | 'RESTRICTED'
 
+/** Lưới hiển thị các thẻ bàn làm việc kèm thanh KPI tỷ lệ lấp đầy và bộ lọc đa tiêu chí. */
 export function LiveSeatMapGrid({ seats, onSelectSeat }: Props) {
   const [searchQuery, setSearchQuery] = useState('')
   const [filterState, setFilterState] = useState<FilterState>('ALL')
@@ -57,6 +59,7 @@ export function LiveSeatMapGrid({ seats, onSelectSeat }: Props) {
       }
     })
 
+    // Tính tỷ lệ lấp đầy chỉ trên nhóm bàn làm việc (loại trừ vùng hạn chế an ninh)
     const occupancyRate = workDesks > 0 ? Math.round((present / workDesks) * 100) : 0
 
     return {

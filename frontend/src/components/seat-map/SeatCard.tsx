@@ -25,6 +25,7 @@ interface Props {
   onClick?: () => void
 }
 
+/** Quy đổi chuỗi giờ `HH:mm` sang tổng số phút tính từ 00:00 (dùng giá trị mặc định nếu không hợp lệ). */
 function parseTimeMinutes(hhmm?: string | null, fallbackMinutes = 720): number {
   if (!hhmm) return fallbackMinutes
   const [hStr, mStr] = hhmm.split(':')
@@ -34,6 +35,10 @@ function parseTimeMinutes(hhmm?: string | null, fallbackMinutes = 720): number {
   return h * 60 + m
 }
 
+/**
+ * Xác định bàn có đang nằm trong khung giờ nghỉ trưa đóng băng cảnh báo hay không.
+ * Ưu tiên cờ `isLunchMuted` từ Backend, sau đó đối chiếu theo cấu hình `lunchStart` – `lunchEnd` của ca.
+ */
 function isSeatLunchActive(seat: Seat): { isLunch: boolean; windowLabel: string } {
   if (seat.hasLunchBreak === false) {
     return { isLunch: false, windowLabel: '' }
@@ -57,6 +62,7 @@ function isSeatLunchActive(seat: Seat): { isLunch: boolean; windowLabel: string 
   return { isLunch, windowLabel }
 }
 
+/** Định dạng số giây sang chuỗi ngắn dễ đọc (`Xh YYm` hoặc `Xm YYs`). */
 function formatDuration(seconds: number): string {
   if (seconds <= 0) return '0m'
   const hours = Math.floor(seconds / 3600)
@@ -67,6 +73,7 @@ function formatDuration(seconds: number): string {
   return `${minutes}m ${Math.floor(seconds % 60).toString().padStart(2, '0')}s`
 }
 
+/** Thẻ hiển thị trạng thái trực tiếp của một bàn làm việc hoặc khu vực an ninh. */
 export function SeatCard({ seat, onClick }: Props) {
   const [awayElapsedSec, setAwayElapsedSec] = useState<number>(0)
   const { isLunch, windowLabel: lunchWindowLabel } = isSeatLunchActive(seat)

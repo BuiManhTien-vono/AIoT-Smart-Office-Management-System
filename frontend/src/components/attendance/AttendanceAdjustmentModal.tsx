@@ -45,6 +45,7 @@ interface AttendanceAdjustmentModalProps {
   onSuccess: (notice?: string) => void;
 }
 
+/** Đổi chuỗi ISO UTC từ Backend sang chuỗi "HH:mm" theo giờ Việt Nam (UTC+7) để điền vào <input type="time">. */
 function isoToVietnamTimeInput(iso?: string | null): string {
   if (!iso) return '';
   const d = new Date(iso);
@@ -61,6 +62,7 @@ function isoToVietnamTimeInput(iso?: string | null): string {
   return `${hh === '24' ? '00' : hh}:${mm}`;
 }
 
+/** Ghép ngày công (YYYY-MM-DD) và giờ nhập (HH:mm) thành chuỗi ISO có múi giờ +07:00 gửi lên Backend. */
 function buildVietnamIsoTimestamp(workDate: string, timeHHmm: string): string | null {
   const cleanDate = workDate.trim();
   const cleanTime = timeHHmm.trim();
@@ -69,6 +71,7 @@ function buildVietnamIsoTimestamp(workDate: string, timeHHmm: string): string | 
   return `${cleanDate}T${normalizedTime}+07:00`;
 }
 
+/** Định dạng mốc thời gian đầy đủ (ngày + giờ phút giây) theo giờ Việt Nam cho bảng lịch sử Audit. */
 function formatViDateTime(iso?: string | null): string {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -80,6 +83,7 @@ function formatViDateTime(iso?: string | null): string {
   }).format(d);
 }
 
+/** Định dạng nhanh chỉ phần giờ:phút theo múi giờ Việt Nam. */
 function formatViTimeOnly(iso?: string | null): string {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -91,6 +95,7 @@ function formatViTimeOnly(iso?: string | null): string {
   }).format(d);
 }
 
+/** Chuyển chuỗi ngày "YYYY-MM-DD" sang định dạng Việt Nam "DD/MM/YYYY". */
 function formatViDate(isoDate?: string | null): string {
   if (!isoDate) return '—';
   const [y, m, d] = isoDate.slice(0, 10).split('-');
@@ -153,6 +158,7 @@ export function AttendanceAdjustmentModal({
   const [auditsLoading, setAuditsLoading] = useState<boolean>(false);
   const [auditsError, setAuditsError] = useState<string | null>(null);
 
+  // Cô lập danh sách nhân viên: Trưởng phòng (DEPT_LEAD) chỉ thấy nhân viên thuộc phòng mình
   const scopedEmployees = useMemo(() => {
     const isLead = session.user.role === 'DEPT_LEAD';
     return employees.filter((e) => {
@@ -168,12 +174,14 @@ export function AttendanceAdjustmentModal({
     [employees, employeeId]
   );
 
+  // Đánh giá quyền chỉnh sửa ngày công (khóa ngày tương lai, giới hạn phòng ban & tuần cũ theo vai trò)
   const targetDepartmentId = record?.departmentId ?? selectedEmployee?.departmentId ?? null;
   const permission = useMemo(
     () => evaluateAttendanceEditPermission(session, workDate, targetDepartmentId),
     [session, workDate, targetDepartmentId]
   );
 
+  // Đồng bộ mở/đóng thẻ native <dialog> theo prop isOpen
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -188,6 +196,7 @@ export function AttendanceAdjustmentModal({
     }
   }, [isOpen]);
 
+  // Nạp lịch sử kiểm toán (Audit Trail) cho đúng nhân viên & ngày công đang mở
   useEffect(() => {
     if (!isOpen || !employeeId || !workDate) {
       setAudits([]);
@@ -213,6 +222,10 @@ export function AttendanceAdjustmentModal({
     return () => controller.abort();
   }, [isOpen, session.accessToken, employeeId, workDate]);
 
+  /**
+   * Kiểm tra quyền, tính hợp lệ giờ vào/ra và lý do giải trình (>= 5 ký tự),
+   * sau đó gọi adjustAttendanceLog (sửa bản ghi cũ) hoặc createManualAttendanceLog (bổ sung công tay).
+   */
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -300,6 +313,7 @@ export function AttendanceAdjustmentModal({
     }
   };
 
+  /** Hủy bản ghi chấm công theo 2 chế độ (VOID_ERRONEOUS hoặc REVOKE_DISCIPLINARY) kèm lý do kiểm toán. */
   const handleConfirmCancel = async () => {
     if (!record) return;
     setError(null);

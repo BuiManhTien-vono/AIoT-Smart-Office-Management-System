@@ -17,8 +17,10 @@ interface WeeklyTrendChartProps {
   rows: DailyDepartmentSummary[]
 }
 
+// Nhãn thứ trong tuần tương ứng 7 ngày liên tiếp kể từ `startDate` (Thứ 2 -> Chủ nhật)
 const dayNames = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ nhật']
 
+/** Biểu đồ cột phân tầng thể hiện số lượng và cơ cấu chuyên cần từng ngày trong tuần. */
 export function WeeklyTrendChart({ startDate, endDate, rows }: WeeklyTrendChartProps) {
   const [activeDayIdx, setActiveDayIdx] = useState<number | null>(null)
 
@@ -78,6 +80,7 @@ export function WeeklyTrendChart({ startDate, endDate, rows }: WeeklyTrendChartP
     return list
   }, [startDate, rows])
 
+  // Mốc tổng lượt lớn nhất trong tuần dùng để chuẩn hóa chiều cao các cột (tối thiểu 1 để tránh chia cho 0)
   const maxTotal = Math.max(...days.map(d => d.total), 1)
 
   // Tìm ngày có tỷ lệ đúng giờ cao nhất và ngày có nhiều lượt đi muộn nhất
@@ -142,6 +145,7 @@ export function WeeklyTrendChart({ startDate, endDate, rows }: WeeklyTrendChartP
 
         <div className="weekly-columns-container">
           {days.map((day, idx) => {
+            // Đảm bảo cột có dữ liệu luôn đạt tối thiểu 14% chiều cao để dễ quan sát và rê chuột
             const heightPercent = day.total > 0 ? Math.max((day.total / maxTotal) * 100, 14) : 8
             const onTimePct = day.total > 0 ? (day.onTime / day.total) * 100 : 0
             const latePct = day.total > 0 ? (day.late / day.total) * 100 : 0

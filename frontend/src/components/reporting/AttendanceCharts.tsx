@@ -16,7 +16,9 @@ interface Props {
   groups: DepartmentAttendance[]
 }
 
+/** Hiển thị 3 góc nhìn trực quan hóa tỷ lệ chuyên cần theo phòng ban: Donut, cột chồng 100% và thanh tiến độ. */
 export function AttendanceCharts({ groups }: Props) {
+  // Theo dõi phòng ban hoặc phân khúc Donut đang được rê chuột để làm nổi bật số liệu tương ứng
   const [hoveredDept, setHoveredDept] = useState<string | null>(null)
   const [hoveredSegment, setHoveredSegment] = useState<'onTime' | 'late' | 'absent' | 'revoked' | null>(null)
 
@@ -152,6 +154,7 @@ export function AttendanceCharts({ groups }: Props) {
     }
   }, [hoveredSegment, donutPaths, totals])
 
+  // Tìm dữ liệu chi tiết của phòng ban đang hover trên biểu đồ cột chồng
   const hoveredGroup = useMemo(() => {
     return hoveredDept ? groups.find(g => g.departmentId === hoveredDept) : null
   }, [hoveredDept, groups])
@@ -405,6 +408,7 @@ export function AttendanceCharts({ groups }: Props) {
         <h4 className="gauges-title">Chỉ số Hiệu suất Chuyên cần theo Phòng ban</h4>
         <div className="gauges-grid">
           {groups.map(group => {
+            // Phân ngưỡng đánh giá hiệu suất chuyên cần: Tốt (>= 90%), Cảnh báo (75–90%), Nguy cơ (< 75%)
             const onTimeRate = group.total > 0 ? (group.onTime / group.total) * 100 : 0
             const isGood = onTimeRate >= 90
             const isWarning = onTimeRate >= 75 && onTimeRate < 90

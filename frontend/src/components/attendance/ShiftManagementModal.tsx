@@ -11,6 +11,7 @@ import { Icon } from '../common/Icon';
 import type { Shift, CreateShiftInput } from '../../types/attendance.types';
 import { listShifts, createShift, updateShift, deleteShift } from '../../services/attendanceService';
 
+/** Cắt chuỗi thời gian từ Backend ("HH:mm:ss") về "HH:mm" cho thẻ <input type="time">. */
 function toTimeInput(value?: string): string {
   if (!value) return '';
   return value.length >= 5 ? value.slice(0, 5) : value;
@@ -43,6 +44,7 @@ export function ShiftManagementModal({ isOpen, onClose, token }: ShiftManagement
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [deletingShiftId, setDeletingShiftId] = useState<string | null>(null);
 
+  // Tải lại danh sách ca làm việc từ Backend .NET
   const loadShifts = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -56,6 +58,7 @@ export function ShiftManagementModal({ isOpen, onClose, token }: ShiftManagement
     }
   }, [token]);
 
+  // Mở/đóng <dialog> và nạp lại danh sách ca mới nhất mỗi khi hiển thị modal
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -74,6 +77,7 @@ export function ShiftManagementModal({ isOpen, onClose, token }: ShiftManagement
     }
   }, [isOpen, loadShifts]);
 
+  /** Mở biểu mẫu tạo ca mới với thông số mặc định giờ hành chính (08:00 - 17:00, ân hạn 15 phút). */
   const openCreateForm = () => {
     setEditingShiftId(null);
     setShiftCode('CA_HC');
@@ -89,6 +93,7 @@ export function ShiftManagementModal({ isOpen, onClose, token }: ShiftManagement
     setShowCreateForm(true);
   };
 
+  /** Đổ thông số ca làm việc hiện có vào biểu mẫu để chỉnh sửa (kể cả khung giờ nghỉ trưa tùy chọn). */
   const openEditForm = (shift: Shift) => {
     const startBreak = toTimeInput(shift.lunchStart);
     const endBreak = toTimeInput(shift.lunchEnd);
@@ -106,11 +111,13 @@ export function ShiftManagementModal({ isOpen, onClose, token }: ShiftManagement
     setShowCreateForm(true);
   };
 
+  /** Đóng biểu mẫu tạo/sửa ca và xóa trạng thái đang chỉnh sửa. */
   const closeForm = () => {
     setShowCreateForm(false);
     setEditingShiftId(null);
   };
 
+  /** Xóa ca làm việc sau khi xác nhận (nút xóa bị khóa với ca mặc định trên UI). */
   const handleDeleteShift = async (shift: Shift) => {
     if (!window.confirm(`Xác nhận xóa ca làm việc "${shift.shiftCode} - ${shift.shiftName}"?`)) {
       return;
@@ -131,6 +138,7 @@ export function ShiftManagementModal({ isOpen, onClose, token }: ShiftManagement
     }
   };
 
+  /** Lưu ca làm việc mới (POST) hoặc cập nhật ca đang chọn (PUT), tự gắn giây ":00" chuẩn TimeOnly. */
   const handleCreateShift = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSubmitting(true);

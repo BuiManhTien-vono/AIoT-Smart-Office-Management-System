@@ -13,6 +13,7 @@ import {
   SignOutIcon, SquaresFourIcon, TrashIcon, UserPlusIcon, WarningCircleIcon, UsersThreeIcon, XIcon, ArmchairIcon,
 } from '@phosphor-icons/react'
 
+// Từ điển ánh xạ tên ngữ nghĩa sang component biểu tượng Phosphor tương ứng
 const icons = {
   overview: SquaresFourIcon,
   seatMap: ArmchairIcon,

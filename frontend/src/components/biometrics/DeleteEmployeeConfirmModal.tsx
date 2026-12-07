@@ -33,18 +33,21 @@ export function DeleteEmployeeConfirmModal({
   onSuccess,
 }: DeleteEmployeeConfirmModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  // Chế độ xử lý: 'deactivate' (khóa mềm, giữ lịch sử) hoặc 'permanent' (xóa cứng khỏi DB)
   const [deleteMode, setDeleteMode] = useState<'deactivate' | 'permanent'>('deactivate');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Tự động chọn chế độ mặc định theo trạng thái hiện tại của nhân viên
   useEffect(() => {
     if (employee) {
-      // Nếu nhân viên đã ngưng hoạt động, mặc định mode là permanent
+      // Nhân viên đang làm việc -> ưu tiên khóa mềm; nhân viên đã khóa -> chuyển sang xóa vĩnh viễn
       setDeleteMode(employee.isActive ? 'deactivate' : 'permanent');
       setError(null);
     }
   }, [employee]);
 
+  // Đồng bộ mở/đóng thẻ native <dialog> theo prop isOpen
   useEffect(() => {
     const el = dialogRef.current;
     if (isOpen) {
@@ -54,6 +57,7 @@ export function DeleteEmployeeConfirmModal({
     }
   }, [isOpen]);
 
+  /** Thực thi thao tác xóa mềm hoặc xóa vĩnh viễn theo lựa chọn deleteMode. */
   const handleConfirm = async () => {
     if (!employee) return;
     setIsSubmitting(true);
@@ -74,6 +78,7 @@ export function DeleteEmployeeConfirmModal({
     }
   };
 
+  /** Mở khóa nhanh cho nhân viên đang ở trạng thái ngưng hoạt động thay vì xóa vĩnh viễn. */
   const handleReactivateQuick = async () => {
     if (!employee) return;
     setIsSubmitting(true);

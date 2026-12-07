@@ -57,7 +57,7 @@ export function FaceEnrollmentModal({
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
 
-  // Clear overlay
+  // Xóa khung vẽ bounding box trên canvas phủ
   const clearOverlay = useCallback(() => {
     if (overlayCanvasRef.current) {
       const ctx = overlayCanvasRef.current.getContext('2d');
@@ -65,7 +65,7 @@ export function FaceEnrollmentModal({
     }
   }, []);
 
-  // Draw Face Bbox on canvas
+  // Vẽ khung xanh bám khuôn mặt lên canvas phủ (lật tọa độ X theo gương của webcam selfie)
   const drawFaceBbox = useCallback((bbox: [number, number, number, number]) => {
     if (!overlayCanvasRef.current || !videoRef.current) return;
     const canvas = overlayCanvasRef.current;
@@ -95,7 +95,7 @@ export function FaceEnrollmentModal({
     ctx.fillText(labelText, drawX + 5, y1 - 24 > 0 ? y1 - 8 : y1 + 16);
   }, [pose]);
 
-  // Stop camera helper
+  // Dừng vòng quét định kỳ và tắt luồng webcam để giải phóng thiết bị
   const stopCamera = useCallback(() => {
     if (scanIntervalRef.current) {
       window.clearInterval(scanIntervalRef.current);
@@ -111,7 +111,7 @@ export function FaceEnrollmentModal({
     clearOverlay();
   }, [clearOverlay]);
 
-  // Start camera helper
+  // Mở webcam trước (720p); nếu người dùng từ chối quyền sẽ tự chuyển sang chế độ tải tệp ảnh
   const startCamera = useCallback(async () => {
     stopCamera();
     try {
@@ -130,6 +130,7 @@ export function FaceEnrollmentModal({
     }
   }, [stopCamera]);
 
+  // Khi mở modal: reset trạng thái quét cũ và khởi động webcam; khi đóng: giải phóng camera
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -152,7 +153,7 @@ export function FaceEnrollmentModal({
     };
   }, [isOpen, useCamera, startCamera, stopCamera]);
 
-  // Grab video frame
+  // Chụp 1 khung hình JPEG (chất lượng 0.95) từ thẻ <video> hiện tại để gửi sang AI
   const grabFrameBlob = useCallback((): Promise<Blob | null> => {
     return new Promise((resolve) => {
       if (!videoRef.current || videoRef.current.readyState < 2) {
@@ -169,7 +170,11 @@ export function FaceEnrollmentModal({
     });
   }, []);
 
-  // Process face extraction
+  /**
+   * Gửi khung hình sang Python AI (/api/v1/face/extract-features):
+   * - Kiểm tra đúng 1 khuôn mặt, độ nét Laplace >= 20 và vector đủ 512 chiều.
+   * - Đạt chuẩn -> lưu tạm vector + ảnh chụp vào state và dừng vòng quét tự động.
+   */
   const processFaceExtraction = useCallback(
     async (fileOrBlob?: Blob) => {
       if (isExtracting || extractedVector) return;
@@ -229,7 +234,7 @@ export function FaceEnrollmentModal({
     [isExtracting, extractedVector, useCamera, grabFrameBlob, drawFaceBbox, clearOverlay]
   );
 
-  // Auto scan loop
+  // Vòng lặp quét tự động mỗi 900ms cho đến khi thu được vector 512D đạt chuẩn
   useEffect(() => {
     if (!useCamera || extractedVector) {
       if (scanIntervalRef.current) {
@@ -262,7 +267,7 @@ export function FaceEnrollmentModal({
     };
   }, [useCamera, extractedVector, scanMode, isScanning, processFaceExtraction]);
 
-  // Handle file input
+  // Xử lý khi người dùng chọn tải ảnh chân dung trực tiếp từ máy tính thay vì quét webcam
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -273,6 +278,7 @@ export function FaceEnrollmentModal({
     e.target.value = '';
   };
 
+  // Xóa mẫu vừa quét để chụp lại góc mặt mới
   const handleResetScan = () => {
     setExtractedVector(null);
     setCapturedBlob(null);
@@ -285,7 +291,12 @@ export function FaceEnrollmentModal({
     }
   };
 
-  // Save Biometric Vector
+  /**
+   * Lưu mẫu khuôn mặt đã quét theo 3 bước sang Backend .NET:
+   * 1) Đẩy ảnh mẫu theo góc chụp lên Cloudflare R2 -> lấy objectKey.
+   * 2) Nếu là góc FRONTAL (hoặc NV chưa có avatar) -> cập nhật thêm avatar.jpg trên R2.
+   * 3) Gửi vector 512 chiều + objectKey lưu xuống PostgreSQL (có kiểm tra chống trùng Cosine > 85%).
+   */
   const handleSaveVector = async () => {
     if (!employee || !extractedVector) {
       setErrorMessage('Chưa có vector đặc trưng để lưu.');

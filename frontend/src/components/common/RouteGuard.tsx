@@ -11,11 +11,13 @@
 import type { ReactNode } from 'react'
 import type { Role, Session } from '../../types/auth.types'
 
+/** Bao bọc trang con và chặn hiển thị nếu tài khoản không đủ quyền hoặc thiếu phạm vi phòng ban. */
 export function RouteGuard({ session, allowedRoles, children }: {
   session: Session
   allowedRoles: readonly Role[]
   children: ReactNode
 }) {
+  // 1. Kiểm tra vai trò người dùng có nằm trong danh sách được phép của route hay không
   if (!allowedRoles.includes(session.user.role)) {
     return <section className="panel access-message" role="alert">
       <p className="eyebrow">QUYỀN TRUY CẬP</p>
@@ -24,6 +26,7 @@ export function RouteGuard({ session, allowedRoles, children }: {
       <a className="button button-primary" href="#/dashboard">Về tổng quan</a>
     </section>
   }
+  // 2. Trưởng phòng (DEPT_LEAD) bắt buộc phải gắn với một phòng ban cụ thể
   if (session.user.role === 'DEPT_LEAD' && !session.user.departmentId) {
     return <section className="panel access-message" role="alert">
       <p className="eyebrow">PHẠM VI DỮ LIỆU</p>

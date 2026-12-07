@@ -10,6 +10,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+/** Trạng thái nội bộ gắn kèm tham chiếu hàm `source` để nhận diện khi bộ lọc thay đổi. */
 interface QueryState<T> {
   data: T | undefined
   loading: boolean
@@ -18,15 +19,22 @@ interface QueryState<T> {
   source: (signal: AbortSignal) => Promise<T>
 }
 
+/**
+ * Tải dữ liệu bất đồng bộ kèm hỗ trợ hủy request cũ và tự động polling theo `intervalMs`.
+ * @param load Hàm fetch nhận `AbortSignal` (nên bọc bằng `useCallback` theo tham số lọc).
+ * @param intervalMs Chu kỳ làm mới định kỳ tính bằng ms; đặt `0` để chỉ tải một lần.
+ */
 export function useQuery<T>(load: (signal: AbortSignal) => Promise<T>, intervalMs = 0) {
   const [state, setState] = useState<QueryState<T>>({ data: undefined, loading: true, error: '', updatedAt: null, source: load })
   const refreshRef = useRef<() => void>(() => {})
   const requestRef = useRef<AbortController | null>(null)
+  // Giữ tham chiếu hàm `refresh` ổn định giữa các lần render
   const refresh = useCallback(() => refreshRef.current(), [])
 
   useEffect(() => {
     const lifetime = new AbortController()
     async function run() {
+      // Hủy request trước đó (nếu còn đang chạy) để tránh phản hồi cũ ghi đè kết quả mới
       requestRef.current?.abort()
       const controller = new AbortController()
       requestRef.current = controller
@@ -45,7 +53,9 @@ export function useQuery<T>(load: (signal: AbortSignal) => Promise<T>, intervalM
       }
     }
     refreshRef.current = () => { void run() }
+    // Lùi lượt gọi đầu sang microtask để an toàn với React StrictMode (mount -> unmount -> mount)
     queueMicrotask(() => { if (!lifetime.signal.aborted) void run() })
+    // Tạm dừng polling khi người dùng chuyển sang tab khác (`document.hidden`)
     const timer = intervalMs > 0 ? window.setInterval(() => {
       if (!document.hidden) void run()
     }, intervalMs) : undefined

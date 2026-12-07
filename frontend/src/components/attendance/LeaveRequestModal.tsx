@@ -24,6 +24,7 @@ function normalizeSearchText(value: string): string {
     .trim();
 }
 
+/** Định dạng nhãn hiển thị nhân viên trong dropdown chọn: "Họ tên (Mã NV) - Mã phòng". */
 function formatEmployeeLabel(emp: Employee): string {
   return `${emp.fullName} (${emp.employeeCode})${emp.departmentCode ? ` - ${emp.departmentCode}` : ''}`;
 }
@@ -72,14 +73,17 @@ export function LeaveRequestModal({
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Tự động xác định đơn có hưởng lương dựa trên loại phép (chỉ trừ nghỉ không lương & nghỉ đột xuất)
   const isPaidLeaveType =
     leaveType !== 'UNPAID_LEAVE' && leaveType !== 'SUDDENLY_ALLOWED_LEAVE';
 
+  // Chỉ cho chọn nhân viên đang hoạt động (giữ lại nhân viên hiện tại khi đang sửa đơn cũ)
   const selectableEmployees = useMemo(
     () => employees.filter((emp) => emp.isActive || emp.id === employeeId),
     [employees, employeeId]
   );
 
+  // Lọc danh sách nhân viên không phân biệt dấu tiếng Việt theo họ tên, mã NV hoặc mã phòng
   const filteredEmployees = useMemo(() => {
     const query = normalizeSearchText(employeeSearch);
     if (!query) return selectableEmployees;
@@ -91,6 +95,7 @@ export function LeaveRequestModal({
     });
   }, [selectableEmployees, employeeSearch]);
 
+  // Đóng dropdown chọn nhân viên khi người dùng click ra ngoài vùng combobox
   useEffect(() => {
     if (!isEmployeeDropdownOpen) return;
     const handleClickOutside = (event: MouseEvent) => {
@@ -105,6 +110,7 @@ export function LeaveRequestModal({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [isEmployeeDropdownOpen]);
 
+  // Đồng bộ mở/đóng hộp thoại <dialog> theo prop isOpen
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -121,6 +127,10 @@ export function LeaveRequestModal({
     }
   }, [isOpen]);
 
+  /**
+   * Gửi yêu cầu tạo đơn nghỉ phép mới (createLeave) hoặc thay thế đơn cũ (replaceLeave).
+   * Chuẩn hóa giờ sang dạng HH:mm:ss để khớp kiểu TimeOnly của Backend .NET.
+   */
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!employeeId || !startDate || !endDate) {
