@@ -1,130 +1,145 @@
 # AIoT Smart Office Management System
 
-**Hệ thống Quản trị Văn phòng Thông minh ứng dụng Thị giác Máy tính & AIoT**  
-Hỗ trợ **Chấm công Khuôn mặt Chống giả mạo**, **Giám sát Hiện diện Chỗ ngồi theo Máy trạng thái (FSM)**, **Trực ban An ninh Ngoài giờ (SOC & OT)** và **Trung tâm Báo cáo Điều hành Đa phân hệ**.
+[![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111111)](https://react.dev/)
+[![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](https://docs.docker.com/compose/)
+[![Live Demo](https://img.shields.io/badge/Demo-soms.id.vn-16A34A)](https://soms.id.vn)
+
+Hệ thống Quản trị Văn phòng Thông minh ứng dụng Thị giác Máy tính và AIoT, kết hợp **Chấm công Khuôn mặt Chống giả mạo**, **Giám sát Hiện diện Chỗ ngồi theo Đa giác & FSM**, **An ninh Ngoài giờ (SOC & OT)** và **Trung tâm Báo cáo Đa phân hệ** theo thời gian thực.
 
 ---
 
-## 1. Tổng quan Nghiệp vụ Cốt lõi
+## 1. Tổng quan & 5 Phân hệ Nghiệp vụ
 
-Hệ thống giải quyết bài toán vận hành văn phòng hiện đại thông qua sự phối hợp đồng bộ giữa xử lý thị giác máy tính thời gian thực và kiến trúc quản trị phân quyền chặt chẽ:
+Hệ thống được tổ chức theo kiến trúc **Modular Monolith** (5 phân hệ nghiệp vụ cô lập schema cơ sở dữ liệu) phối hợp hai chiều với dịch vụ xử lý AI thị giác máy tính:
 
-1. **Sinh trắc học & Hồ sơ Nhân sự (`Biometrics`)**: Quản lý phòng ban, hồ sơ nhân viên, trích xuất vector đặc trưng khuôn mặt **ArcFace 512 chiều** theo nhiều góc chụp (`FRONTAL`, `LEFT`, `RIGHT`), kiểm tra độ nét Laplace và chống giả mạo sinh trắc học (**MiniFASNet-V2** phát hiện ảnh in giấy / màn hình điện thoại).
-2. **Chấm công Tự động & Quản lý Nghỉ phép (`Attendance`)**: Nhận diện điểm danh vào/ra tại cổng, tự động tính phút đi muộn / về sớm theo cấu hình ca làm việc (có trừ khung giờ nghỉ trưa và thời gian ân hạn), quản lý đơn nghỉ phép và chốt vắng mặt cuối ngày.
-3. **Giám sát Hiện diện Chỗ ngồi & Thiết lập Vùng ảo (`Occupancy`)**: Công cụ vẽ đa giác chuẩn hóa `[0..1]` trực tiếp trên khung hình camera (**HTML5 Canvas Zone Editor**), kết hợp mô hình **RT-DETR** và máy trạng thái hữu hạn **FSM** (`EMPTY` → `PRESENT` → `TEMP_AWAY` → `PROLONGED_AWAY` / `WRONG_SEAT`) để đo lường hiệu suất sử dụng không gian làm việc.
-4. **An ninh Ngoài giờ & Đăng ký Tăng ca (`Security SOC`)**: Giám sát trực đêm (**Night Guard 19:00 – 06:00**), đối chiếu danh sách đăng ký OT đã duyệt để phân loại cảnh báo 4 cấp độ, gửi cảnh báo Telegram kèm ảnh bằng chứng lưu trên MinIO / Cloudflare R2 và xử lý biên bản sự cố (SLA).
-5. **Trung tâm Báo cáo & Phân tích (`Reporting`)**: Tổng hợp dữ liệu xuyên phân hệ theo kỳ **Ngày / Tuần / Tháng / Tùy chỉnh**, tách bảng chấm công theo từng tab phòng ban, tra cứu hồ sơ 360° nhân viên, xuất **Sổ tay Excel Đa Sheet (`.xls`)**, **CSV UTF-8 BOM** và **Phiếu Báo cáo Hành chính chuẩn In A4 / PDF**.
+1. **Sinh trắc học & Nhân sự (`Biometrics`)**: Quản lý phòng ban, hồ sơ nhân viên (khóa mềm / kích hoạt lại / xóa vĩnh viễn) và đăng ký khuôn mặt đa góc (`FRONTAL`, `LEFT`, `RIGHT`). Tích hợp chuỗi 3 mô hình ONNX: **SCRFD** (phát hiện mặt & 5 điểm mốc), **MiniFASNet-V2** (chống giả mạo ảnh in/màn hình điện thoại) và **ArcFace** (vector đặc trưng 512 chiều chuẩn hóa L2); tự động kiểm định độ nét (Laplace variance) và chống trùng lặp sinh trắc (Cosine Similarity).
+2. **Chấm công Tự động & Nghỉ phép (`Attendance`)**: Định danh 1:N không chạm tại Kiosk kèm bộ lọc chống lặp (**debounce 300 giây**); phân loại tự động `ON_TIME`, `LATE`, `EARLY_LEAVE`, `ABSENT`, `REVOKED` theo cấu hình ca làm (có trừ giờ nghỉ trưa và thời gian ân hạn); quản lý đơn nghỉ phép (tạo / thay thế / hủy), chốt vắng mặt cuối ngày và điều chỉnh công kèm nhật ký kiểm toán (**Audit Trail**).
+3. **Giám sát Chỗ ngồi & Thiết lập Vùng ảo (`Occupancy`)**: Quản lý nguồn camera (Webcam, video mẫu, IP/RTSP/HTTP) và công cụ **HTML5 Canvas Zone Editor** vẽ đa giác chuẩn hóa `[0..1]`. Kết hợp mô hình phát hiện đầu người **RT-DETR**, thuật toán bắn tia (**Ray-Casting**) và máy trạng thái 4 bậc (`EMPTY`, `PRESENT`, `TEMP_AWAY`, `PROLONGED_AWAY`, cùng `WRONG_SEAT`) có bộ lọc chống nhiễu (**Anti-Flicker**), đóng băng cảnh báo trong giờ nghỉ trưa (`UTC+7`) và cập nhật tức thời qua **SignalR**.
+4. **An ninh Ngoài giờ & Tăng ca (`Security SOC`)**: Tự động kích hoạt chế độ trực đêm (**Night Guard 19:00 – 06:30 UTC+7**, cuối tuần và ngày lễ); phân loại sự cố theo cây quyết định 3 mức (`LEVEL_1_OT` có OT duyệt, `LEVEL_2_UNAUTH` chưa duyệt OT, `LEVEL_3_BREACH` người lạ đột nhập) và cảnh báo giả mạo (`SPOOFING_ATTEMPT`). Trích xuất ảnh chụp & video 10 giây từ **Circular Ring Buffer** lên kho **Cloudflare R2 / MinIO**, gửi thông báo qua **Gmail SMTP / Telegram** và quản lý đóng biên bản (`ACKNOWLEDGED` / `FALSE_ALARM`).
+5. **Trung tâm Báo cáo & Phân quyền (`Reporting`)**: Đồng bộ Read-Model liên module qua `InMemoryEventBus`; tổng hợp dữ liệu theo kỳ **Ngày / Tuần / Tháng / Tùy chỉnh**, tách bảng chấm công theo phòng ban, hồ sơ nhân viên 360°, quản trị 4 vai trò RBAC (`ADMIN`, `HR`, `DEPT_LEAD`, `SECURITY`), xuất **Excel đa sheet (`.xls`)**, **CSV UTF-8 BOM** và **Phiếu báo cáo chuẩn in A4**.
 
 ---
 
-## 2. Kiến trúc Tổng thể & Luồng Dữ liệu
+## 2. Giao diện Hệ thống (UI Showcase)
+
+Giao diện quản trị xây dựng trên React 19 & TypeScript, đồng bộ múi giờ văn phòng Việt Nam (`UTC+7`) và theo dõi trực tiếp trạng thái kết nối của cả Backend `.NET` lẫn `AI Service`.
+
+| Cổng Kiosk Chấm công Khuôn mặt AI | Sơ đồ Chỗ ngồi & Giám sát Đa Camera |
+| :---: | :---: |
+| ![Cổng Kiosk Chấm công AI](assets/screenshots/01-kiosk-face-checkin.jpg) | ![Sơ đồ Chỗ ngồi và Giám sát Đa Camera](assets/screenshots/02-occupancy-multicam.jpg) |
+| *Chống giả mạo MiniFASNet-V2 (Liveness), định danh ArcFace 1:N và bộ lọc debounce 5 phút tại cổng.* | *Giám sát đồng thời nhiều camera (RTSP/Video/Webcam), lớp phủ đa giác bàn và trạng thái FSM trực tiếp qua SignalR.* |
+
+| Trung tâm An ninh Ngoài giờ (SOC & OT) | Trung tâm Báo cáo & Phân tích Tổng hợp |
+| :---: | :---: |
+| ![Trung tâm An ninh Ngoài giờ SOC](assets/screenshots/03-security-soc.jpg) | ![Trung tâm Báo cáo Tổng hợp](assets/screenshots/04-reporting-hub.jpg) |
+| *Trực đêm Night Guard, quản lý ngày lễ & OT, cảnh báo mức 3 kèm ảnh/video 10 giây và đóng biên bản sự cố.* | *Tổng hợp đa kỳ (Ngày/Tuần/Tháng/Tùy chỉnh), biểu đồ chuyên cần, xuất Excel đa sheet (`.xls`), CSV UTF-8 BOM và phiếu in A4.* |
+
+---
+
+## 3. Kiến trúc Hệ thống & Luồng Dữ liệu
 
 ```text
-┌──────────────────────┐      HTTP / FormData       ┌───────────────────────────────┐
-│  Camera / Webcam /   │ ─────────────────────────► │   Python AI Service (:8000)   │
-│  Luồng IP / Video    │                            │ FastAPI · ONNX · ArcFace ·    │
-└──────────────────────┘                            │ MiniFASNet-V2 · RT-DETR · FSM │
-                                                    └──────────────┬────────────────┘
-                                                                   │ Đồng bộ sự kiện / Vector
-                                                                   ▼
-┌──────────────────────┐    REST API + SignalR      ┌───────────────────────────────┐
-│  React 19 Frontend   │ ◄────────────────────────► │  .NET 10 Backend (:5000/5155) │
-│ Vite · TypeScript ·  │    (/api/v1 & /hubs/*)     │ Modular Monolith · 5 Modules  │
-│ Canvas · Glass UI    │                            │ SharedKernel Events/Contracts │
-└──────────────────────┘                            └──────┬───────────────┬────────┘
-                                                           │               │
-                                              EF Core / SQL│               │S3 AWSv4 Presigned URL
-                                                           ▼               ▼
-                                              ┌─────────────────┐   ┌────────────────────┐
-                                              │ PostgreSQL 16   │   │ MinIO / Cloudflare │
-                                              │ + pgvector      │   │ R2 Object Storage  │
-                                              │ (5 DB Schemas)  │   │ (Ảnh mẫu/Snapshot) │
-                                              └─────────────────┘   └────────────────────┘
+┌──────────────────────┐     HTTP / Multipart        ┌──────────────────────────────────┐
+│ Camera IP / RTSP /   │ ──────────────────────────► │     Python AI Service (:8000)    │
+│ Webcam / Kiosk       │                             │ FastAPI · ONNX Runtime · OpenCV  │
+└──────────────────────┘                             │ SCRFD · MiniFASNet-V2 · ArcFace  │
+                                                     │ RT-DETR · FSM · Ring Buffer      │
+                                                     └────────────────┬─────────────────┘
+                                                                      │ REST (BackendSyncClient)
+                                                                      ▼
+┌──────────────────────┐   REST API + SignalR Hub    ┌──────────────────────────────────┐
+│  React 19 Frontend   │ ◄─────────────────────────► │   .NET 10 Backend (:5000/5155)   │
+│  Vite · TypeScript   │    (/api/v1 & /hubs/*)      │  Modular Monolith (5 Modules)    │
+│  Nginx Gateway       │                             │  JWT/RBAC · InMemoryEventBus     │
+└──────────────────────┘                             └────────┬────────────────┬────────┘
+                                                              │                │
+                                                 EF Core / SQL│                │S3 AWSv4 Presigned URL
+                                                              ▼                ▼
+                                                    ┌──────────────────┐ ┌─────────────────────┐
+                                                    │ PostgreSQL 16    │ │ Cloudflare R2 /     │
+                                                    │ + pgvector       │ │ MinIO Object Storage│
+                                                    │ (5 DB Schemas)   │ │ (Ảnh mẫu & Clip 10s)│
+                                                    └──────────────────┘ └─────────────────────┘
 ```
 
----
-
-## 3. Cấu trúc Thư mục Dự án
-
-```text
-AIoT-Smart-Office-Management-System/
-├── backend/                        # C# .NET 10 Modular Monolith
-│   ├── database/                   # Script SQL khởi tạo 5 schema & bảng ban đầu
-│   ├── src/
-│   │   ├── Host/                   # SmartOffice.WebApi (Entry point, SignalR Hub, Auth, Health)
-│   │   ├── Infrastructure/         # Lưu trữ S3/R2/MinIO, tích hợp hạ tầng dùng chung
-│   │   ├── Shared/                 # SmartOffice.SharedKernel (Contracts, Domain Events, Timezone VN)
-│   │   └── Modules/                # 5 Module nghiệp vụ cô lập Schema cơ sở dữ liệu
-│   │       ├── Biometrics/         # Hồ sơ nhân sự, phòng ban, vector sinh trắc học 512-D
-│   │       ├── Attendance/         # Ca làm, nhật ký vào/ra, đơn nghỉ phép, chốt vắng
-│   │       ├── Occupancy/          # Camera, vùng đa giác bàn làm việc, nhật ký FSM
-│   │       ├── Security/           # Trực đêm Night Guard, đăng ký OT, sự cố an ninh SOC
-│   │       └── Reporting/          # Read-model tổng hợp Ngày/Tuần/Tháng, quản trị tài khoản
-│   └── tests/                      # Unit tests & ArchitectureIsolationTests kiểm soát ranh giới module
-├── ai_service/                     # Dịch vụ AI Python 3.12 (FastAPI + ONNX Runtime)
-│   ├── modules/face_recognition/   # Phát hiện mặt, kiểm tra độ nét, chống giả mạo & trích xuất 512-D
-│   └── modules/occupancy/          # Phát hiện người RT-DETR & máy trạng thái chỗ ngồi FSM
-├── frontend/                       # Giao diện quản trị Web (React 19 + TypeScript + Vite)
-│   └── src/                        # Xem chi tiết bản đồ components & services tại frontend/README.md
-├── deploy/                         # Cấu hình triển khai Docker Compose & Nginx Reverse Proxy
-├── docs/                           # Hồ sơ phân tích thiết kế hệ thống & quy chuẩn UI/UX
-│   ├── 01_YEU_CAU_HE_THONG.md
-│   ├── 02_SO_DO_PHAN_RA_CHUC_NANG.md
-│   ├── 03_THIET_KE_HE_THONG.md
-│   ├── 04_THIET_KE_CO_SO_DU_LIEU.md
-│   ├── UI_DESIGN_SYSTEM.md
-│   └── HO_SO_THIET_KE_HE_THONG.tex
-├── harness/                        # Quy trình kiểm chứng tự động (doctor, frontend, backend, ai)
-├── scripts/                        # Script PowerShell chạy kiểm tra môi trường & chất lượng code
-└── PROJECT_REQUIREMENTS.md         # Đặc tả tổng hợp yêu cầu toàn hệ thống
-```
+- **Cô lập ranh giới module:** 5 module (`Biometrics`, `Attendance`, `Occupancy`, `Security`, `Reporting`) không tham chiếu trực tiếp DbContext hay assembly nội bộ của nhau; mọi trao đổi đi qua hợp đồng và sự kiện trong `SmartOffice.SharedKernel` (được kiểm chứng tự động bởi `ArchitectureIsolationTests`).
+- **Tối ưu lưu trữ media:** Ảnh mẫu khuôn mặt, ảnh hiệu chuẩn camera, ảnh check-in và video bằng chứng sự cố được đẩy lên lưu trữ chuẩn S3 (Cloudflare R2 hoặc MinIO) và truy cập an toàn thông qua chữ ký **AWS Signature V4 Presigned URL**.
 
 ---
 
 ## 4. Công nghệ Sử dụng (Tech Stack)
 
-| Tầng | Công nghệ chính |
+| Tầng hệ thống | Công nghệ chính |
 | :--- | :--- |
-| **Backend** | C# `.NET 10`, `ASP.NET Core Web API`, `Entity Framework Core`, `SignalR`, kiến trúc `Modular Monolith` |
-| **AI Service** | `Python 3.12`, `FastAPI`, `ONNX Runtime`, `OpenCV`, `ArcFace (512-D)`, `MiniFASNet-V2`, `RT-DETR` |
+| **Backend** | C# `.NET 10`, `ASP.NET Core Web API`, `Entity Framework Core`, `SignalR`, `PBKDF2-SHA256`, `JWT (HS256)`, `xUnit` |
+| **AI Service** | `Python 3.12`, `FastAPI`, `ONNX Runtime`, `OpenCV`, `NumPy`, `SCRFD`, `MiniFASNet-V2`, `ArcFace (512-D)`, `RT-DETR` |
 | **Frontend** | `React 19`, `TypeScript`, `Vite 8`, `@microsoft/signalr`, `@phosphor-icons/react`, `HTML5 Canvas`, `oxlint` |
-| **Cơ sở dữ liệu & Lưu trữ** | `PostgreSQL 16` (`pgvector`), `MinIO` / `Cloudflare R2` (chuẩn S3 AWS Signature V4) |
-| **Triển khai & DevOps** | `Docker Compose`, `Nginx` Reverse Proxy, `Let's Encrypt SSL` |
+| **CSDL & Lưu trữ** | `PostgreSQL 16` (`pgvector`, 5 schema độc lập), `Cloudflare R2` / `MinIO` (S3-compatible AWS Signature V4) |
+| **Hạ tầng & CI/CD** | `Docker`, `Docker Compose`, `Nginx Reverse Proxy`, `Let's Encrypt SSL`, `GitHub Actions` (Ubuntu VPS) |
 
 ---
 
-## 5. Hướng dẫn Khởi chạy
+## 5. Cấu trúc Thư mục Dự án
 
-### Cách 1: Khởi chạy toàn bộ hệ thống bằng Docker Compose (Khuyến nghị)
-
-Từ thư mục gốc của dự án, chạy lệnh:
-
-```powershell
-docker compose -f deploy/docker-compose.yml up -d --build
+```text
+AIoT-Smart-Office-Management-System/
+├── .github/workflows/              # Pipeline CI/CD build, test và tự động deploy lên Ubuntu VPS
+├── assets/screenshots/             # Ảnh chụp giao diện minh họa hệ thống
+├── ai_service/                     # Dịch vụ AI Python 3.12 (FastAPI + ONNX Runtime)
+│   ├── api/                        # Endpoints nhận diện khuôn mặt & giám sát chỗ ngồi
+│   ├── modules/face_recognition/   # SCRFD, MiniFASNet-V2, ArcFace, căn chỉnh 5 điểm & Laplace blur
+│   ├── modules/occupancy/          # RT-DETR, Ray-Casting, FSM 4 trạng thái & Night Guard scanner
+│   ├── shared/                     # Cấu hình, BackendSyncClient & CircularRingBuffer
+│   └── tests/                      # Unit tests logic hình học, FSM, anti-spoofing & giải mã ONNX
+├── backend/                        # C# .NET 10 Modular Monolith
+│   ├── database/                   # Script SQL khởi tạo 5 schema & bảng cơ sở dữ liệu
+│   ├── src/Host/                   # SmartOffice.WebApi (Swagger, SignalR Hub, JWT Middleware, Health)
+│   ├── src/Infrastructure/         # S3ObjectStorageService (R2/MinIO AWSv4), EventBus, Gmail/Telegram
+│   ├── src/Shared/                 # SmartOffice.SharedKernel (Contracts, Events, VietnamDateTime, JWT)
+│   ├── src/Modules/                # 5 phân hệ độc lập: Biometrics, Attendance, Occupancy, Security, Reporting
+│   └── tests/                      # 25 bài kiểm thử đơn vị, tích hợp liên module & cô lập kiến trúc
+├── frontend/                       # Giao diện quản trị Web (React 19 + TypeScript + Vite)
+│   └── src/                        # Pages, Components, Services & Types (xem frontend/README.md)
+├── deploy/                         # Docker Compose (local & production SSL), Nginx & .env.example
+├── harness/                        # Cấu hình & báo cáo kiểm chứng tự động (doctor, frontend, backend, ai)
+└── scripts/                        # PowerShell harness kiểm tra chất lượng theo từng phân hệ
 ```
 
-Sau khi các container khởi động hoàn tất (`Healthy` / `Started`), truy cập các cổng dịch vụ sau:
+---
 
-| Dịch vụ | Container | Địa chỉ truy cập mặc định | Ghi chú |
+## 6. Hướng dẫn Khởi chạy
+
+### Cách 1: Chạy toàn bộ hệ thống trên máy cục bộ bằng Docker Compose
+
+Sử dụng tệp cấu hình cục bộ (không yêu cầu chứng chỉ SSL Let's Encrypt):
+
+```powershell
+docker compose -f deploy/docker-compose.local.yml up -d --build
+```
+
+Sau khi 6 container khởi động hoàn tất, truy cập các dịch vụ tại:
+
+| Dịch vụ | Container | Địa chỉ truy cập cục bộ | Ghi chú |
 | :--- | :--- | :--- | :--- |
-| **Frontend Web UI** | `smartoffice_frontend` | `http://localhost:3000` | Giao diện quản trị SPA (Nginx) |
-| **Backend Web API** | `smartoffice_backend` | `http://localhost:5000/api/v1` | Health check: `http://localhost:5000/api/health` |
-| **AI Service API** | `smartoffice_ai_service` | `http://localhost:8000` | Health check: `http://localhost:8000/health` |
-| **PostgreSQL + pgvector** | `smartoffice_postgres` | `localhost:5432` | Tự nạp `01_init_schemas_and_tables.sql` |
-| **MinIO Object Storage** | `smartoffice_minio` | API `:9000` · Console `:9001` | Bucket mặc định: `smartoffice-media` |
+| **Nginx Gateway (Khuyến nghị)** | `smartoffice_gateway` | `http://localhost:8081` | Cổng hợp nhất Frontend, API & SignalR |
+| **Frontend Web UI** | `smartoffice_frontend` | `http://localhost:3000` | Giao diện quản trị SPA trực tiếp |
+| **Backend Web API** | `smartoffice_backend` | `http://localhost:5000/api/v1` | Swagger: `/swagger` · Health: `/api/health` |
+| **AI Service API** | `smartoffice_ai_service` | `http://localhost:8000` | Docs: `/docs` · Health: `/health` |
+| **PostgreSQL + pgvector** | `smartoffice_postgres` | `localhost:15432` | Tự khởi tạo 5 schema từ `01_init_schemas_and_tables.sql` |
+| **MinIO Object Storage** | `smartoffice_minio` | API `:19000` · Console `:19001` | Bucket mặc định: `smartoffice-media` |
 
-> **Tài khoản quản trị khởi tạo mặc định:**  
-> Tên đăng nhập: `admin_smartoffice` — Mật khẩu: `Admin@123` (Vai trò `ADMIN`).
-
-### Cách 2: Chạy môi trường Phát triển Cục bộ (Local Development)
+### Cách 2: Chạy Phát triển Cục bộ (Local Development)
 
 1. **Backend (.NET 10):**
    ```powershell
-   # Chạy nhanh với In-Memory DB để thử nghiệm giao diện (hoặc bỏ biến này nếu đã nối PostgreSQL):
-   $env:Database__UseInMemory = 'true'
+   # Chạy nhanh ở chế độ Development (mặc định bật InMemory DB & dữ liệu mẫu)
+   $env:ASPNETCORE_ENVIRONMENT = 'Development'
    dotnet run --project backend/src/Host/SmartOffice.WebApi/SmartOffice.WebApi.csproj --urls http://localhost:5155
    ```
-2. **AI Service (Python 3.12):** Xem hướng dẫn cài đặt môi trường ảo và trọng số ONNX chi tiết tại [ai_service/README.md](ai_service/README.md).
+2. **AI Service (Python 3.12):** Xem hướng dẫn thiết lập môi trường và trọng số ONNX tại [ai_service/README.md](ai_service/README.md).
 3. **Frontend (React + Vite):**
    ```powershell
    cd frontend
@@ -132,30 +147,47 @@ Sau khi các container khởi động hoàn tất (`Healthy` / `Started`), truy 
    npm install
    npm run dev
    ```
-   Giao diện phát triển mặc định chạy tại `http://localhost:5173` (xem thêm chi tiết kiến trúc code tại [frontend/README.md](frontend/README.md)).
+   Giao diện phát triển chạy tại `http://localhost:5173`.
+
+### Cách 3: Triển khai Production (Ubuntu VPS + HTTPS)
+
+1. Chuẩn bị tệp `deploy/.env` từ mẫu [deploy/.env.example](deploy/.env.example) (điền thông tin PostgreSQL, Cloudflare R2 / MinIO, Gmail SMTP, Telegram và tên miền).
+2. Cấp chứng chỉ SSL Let's Encrypt trên VPS và khởi chạy `docker compose -f deploy/docker-compose.yml up -d --build`.
+3. Khi cấu hình các khóa SSH trong GitHub Actions Secrets (`VPS_HOST`, `VPS_USERNAME`, `VPS_SSH_KEY` hoặc `VPS_PASSWORD`, `VPS_PORT`), workflow [.github/workflows/deploy.yml](.github/workflows/deploy.yml) sẽ tự động build, chạy kiểm thử và cập nhật dịch vụ mỗi khi push lên nhánh `main`.
+
+### Tài khoản Khởi tạo Mặc định (Phân quyền RBAC)
+
+| Vai trò | Tên đăng nhập | Mật khẩu | Phạm vi truy cập |
+| :--- | :--- | :--- | :--- |
+| **ADMIN** | `admin_smartoffice` | `Admin@123` | Toàn quyền cấu hình hệ thống, camera/vùng bàn, tài khoản & dữ liệu toàn công ty |
+| **HR** | `hr_demo` | `Hr@123` | Quản lý nhân sự, chấm công, ca làm, nghỉ phép, OT và báo cáo toàn công ty |
+| **DEPT_LEAD** | `manager_demo` | `Manager@123` | Theo dõi nhân sự, chấm công, chỗ ngồi và báo cáo trong phạm vi phòng ban được gán |
+| **SECURITY** | `security_demo` | `Security@123` | Trực ban an ninh SOC, xem tường camera, sơ đồ chỗ ngồi và xử lý biên bản sự cố |
 
 ---
 
-## 6. Kiểm tra Chất lượng & Quy trình Harness
+## 7. Kiểm thử & Xác minh Chất lượng
 
-Dự án tích hợp bộ công cụ kiểm tra tự động trong thư mục [harness/](harness/README.md) để xác minh môi trường, kiến trúc cô lập module, lint và build cho từng phần:
+Dự án đi kèm bộ kiểm tra tự động qua PowerShell Harness ([harness/README.md](harness/README.md)):
 
 ```powershell
-# Kiểm tra công cụ máy trạm (dotnet, node, python, docker...)
+# Kiểm tra điều kiện môi trường (.NET 10, Node.js, Python 3.12)
 .\scripts\harness.ps1 -Profile doctor
 
-# Kiểm tra từng phân hệ độc lập
-.\scripts\harness.ps1 -Profile frontend
-.\scripts\harness.ps1 -Profile backend
-.\scripts\harness.ps1 -Profile ai
+# Chạy kiểm tra theo từng phân hệ hoặc toàn bộ
+.\scripts\harness.ps1 -Profile frontend   # oxlint + tsc -b + vite build
+.\scripts\harness.ps1 -Profile backend    # dotnet build + 25 xUnit tests (gồm ArchitectureIsolationTests)
+.\scripts\harness.ps1 -Profile ai         # Python unittest cho logic hình học, FSM & face pipeline
+.\scripts\harness.ps1 -Profile all
 ```
 
 ---
 
-## 7. Tài liệu Tham chiếu Nhanh
+## 8. Tài liệu Tham chiếu
 
-- **Bản đồ mã nguồn & hướng dẫn đọc code Frontend:** [frontend/README.md](frontend/README.md)
-- **Hướng dẫn dịch vụ AI Computer Vision:** [ai_service/README.md](ai_service/README.md)
-- **Hệ thống thiết kế giao diện (UI/UX Design System):** [docs/UI_DESIGN_SYSTEM.md](docs/UI_DESIGN_SYSTEM.md)
-- **Đặc tả yêu cầu tổng thể:** [PROJECT_REQUIREMENTS.md](PROJECT_REQUIREMENTS.md)
-- **Quy tắc phối hợp cùng AI Agent:** [AGENTS.md](AGENTS.md) và [harness/README.md](harness/README.md)
+- **Kiến trúc & Bản đồ mã nguồn Frontend:** [frontend/README.md](frontend/README.md)
+- **Hướng dẫn Dịch vụ AI Computer Vision:** [ai_service/README.md](ai_service/README.md)
+- **Cấu hình Biến môi trường Triển khai:** [deploy/.env.example](deploy/.env.example)
+- **Hệ thống Thiết kế Giao diện (UI/UX):** [docs/UI_DESIGN_SYSTEM.md](docs/UI_DESIGN_SYSTEM.md)
+- **Đặc tả Yêu cầu Tổng thể:** [PROJECT_REQUIREMENTS.md](PROJECT_REQUIREMENTS.md)
+- **Quy trình Kiểm chứng Harness:** [harness/README.md](harness/README.md)
