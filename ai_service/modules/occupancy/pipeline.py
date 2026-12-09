@@ -67,7 +67,9 @@ class OccupancyPipeline:
                 consecutive_absent_frames=existing.consecutive_absent_frames if existing else 0,
                 consecutive_present_frames=existing.consecutive_present_frames if existing else 0,
                 away_start_time=existing.away_start_time if existing else None,
-                away_duration_sec=existing.away_duration_sec if existing else 0.0
+                away_duration_sec=existing.away_duration_sec if existing else 0.0,
+                total_away_seconds_today=existing.total_away_seconds_today if existing else 0.0,
+                last_away_duration_sec=existing.last_away_duration_sec if existing else 0.0
             )
         self.seats_state = new_states
 
@@ -132,7 +134,16 @@ class OccupancyPipeline:
             # 2. Cập nhật máy trạng thái FSM
             prev_status = state.status
             lunch_muted_now = self.is_lunch_window(now)
+            returned_from_away = False
             if matched_head is not None:
+                if prev_status in (SeatStatus.TEMP_AWAY, SeatStatus.PROLONGED_AWAY):
+                    elapsed_away = state.away_duration_sec
+                    if state.away_start_time is not None and not state.is_lunch_muted:
+                        elapsed_away = max(elapsed_away, now - state.away_start_time)
+                    if elapsed_away > 0 and not state.is_lunch_muted:
+                        state.last_away_duration_sec = round(elapsed_away, 1)
+                        state.total_away_seconds_today += elapsed_away
+                        returned_from_away = True
                 state.consecutive_present_frames += 1
                 state.consecutive_absent_frames = 0
                 state.away_start_time = None
@@ -185,6 +196,9 @@ class OccupancyPipeline:
                 "consecutive_absent_frames": state.consecutive_absent_frames,
                 "consecutive_present_frames": state.consecutive_present_frames,
                 "away_duration_sec": round(state.away_duration_sec, 1),
+                "total_away_seconds_today": round(state.total_away_seconds_today, 1),
+                "last_away_duration_sec": round(state.last_away_duration_sec, 1),
+                "returned_from_away": returned_from_away,
                 "is_alert": state.is_alert,
                 "is_lunch_muted": state.is_lunch_muted,
                 "occupant_head": state.occupant_head

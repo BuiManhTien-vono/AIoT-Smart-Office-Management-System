@@ -89,6 +89,8 @@ export interface Seat {
   lunchStart?: string | null
   lunchEnd?: string | null
   isLunchMuted?: boolean
+  totalAwaySecondsToday?: number
+  awayStartedAt?: string | null
 }
 
 export interface CreateSeatInput {
@@ -130,6 +132,20 @@ export interface SeatStateChangedEvent {
   isLunchMuted?: boolean
   lunchStart?: string | null
   lunchEnd?: string | null
+  totalAwaySecondsToday?: number
+}
+
+export interface SeatAbsenceReturnedEvent {
+  eventId: string
+  occurredOnUtc: string
+  seatId: string
+  seatCode: string
+  cameraId: string
+  departmentId: string
+  assignedEmployeeId: string | null
+  awayDurationSeconds: number
+  totalAwaySecondsToday: number
+  wasProlongedAbsence: boolean
 }
 
 export interface ProlongedAbsenceAlertEvent {

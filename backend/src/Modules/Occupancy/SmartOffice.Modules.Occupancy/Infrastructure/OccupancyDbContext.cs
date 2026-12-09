@@ -50,6 +50,8 @@ public sealed class OccupancyDbContext(DbContextOptions<OccupancyDbContext> opti
             entity.Property(x => x.PolygonPointsJson).HasColumnName("polygon_points").HasColumnType("jsonb").IsRequired();
             entity.Property(x => x.CurrentState).HasColumnName("current_state").HasMaxLength(20).IsRequired();
             entity.Property(x => x.ActiveSecondsToday).HasColumnName("active_seconds_today");
+            entity.Property(x => x.TotalAwaySecondsToday).HasColumnName("total_away_seconds_today");
+            entity.Property(x => x.AwayStartedAt).HasColumnName("away_started_at");
             entity.Property(x => x.StateUpdatedAt).HasColumnName("state_updated_at");
             entity.Property(x => x.CreatedAt).HasColumnName("created_at");
             entity.Ignore(x => x.UpdatedAt);

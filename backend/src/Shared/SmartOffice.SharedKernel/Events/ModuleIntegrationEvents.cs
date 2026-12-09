@@ -120,7 +120,8 @@ public sealed record SeatStateChangedIntegrationEvent(
     int ActiveSecondsToday,
     bool IsLunchMuted = false,
     string? LunchStart = null,
-    string? LunchEnd = null) : IIntegrationEvent;
+    string? LunchEnd = null,
+    int TotalAwaySecondsToday = 0) : IIntegrationEvent;
 
 /// <summary>
 /// Sự kiện phát ra từ Module 3 (Occupancy) khi phát hiện nhân viên rời bàn làm việc quá ngưỡng (15 phút).
@@ -163,6 +164,22 @@ public sealed record UnauthorizedSeatAccessDetectedIntegrationEvent(
     string? LeaveType) : IIntegrationEvent;
 
 /// <summary>
+/// Sự kiện phát ra từ Module 3 (Occupancy) khi nhân viên quay lại vị trí bàn sau khi rời chỗ.
+/// Module Security lắng nghe để cập nhật tổng thời gian rời chỗ thực tế và giờ quay lại vào thẻ sự cố PROLONGED_ABSENCE tương ứng.
+/// </summary>
+public sealed record SeatAbsenceReturnedIntegrationEvent(
+    Guid EventId,
+    DateTimeOffset OccurredOnUtc,
+    Guid SeatId,
+    string SeatCode,
+    Guid CameraId,
+    Guid DepartmentId,
+    Guid? AssignedEmployeeId,
+    int AwayDurationSeconds,
+    int TotalAwaySecondsToday,
+    bool WasProlongedAbsence) : IIntegrationEvent;
+
+/// <summary>
 /// Sự kiện phát ra từ Module 4 (Security) khi phát hiện sự cố an ninh ngoài giờ hoặc giả mạo khuôn mặt (FR-SEC-02, US-SEC-02).
 /// Module Reporting lắng nghe để tăng SecurityAlertsCount trong bảng tổng hợp.
 /// </summary>
@@ -177,4 +194,6 @@ public sealed record SecurityIncidentDetectedIntegrationEvent(
     string SnapshotObjectKey,
     string IncidentType = "SECURITY_BREACH",
     string? SeatCode = null,
-    string? ActionSummary = null) : IIntegrationEvent;
+    string? ActionSummary = null,
+    int? AwayDurationSeconds = null,
+    DateTimeOffset? ReturnedAt = null) : IIntegrationEvent;

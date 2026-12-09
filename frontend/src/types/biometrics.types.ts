@@ -129,6 +129,9 @@ export interface AiGateCheckinResponse {
     timestamp?: string
     lateMinutes?: number
     earlyLeaveMinutes?: number
+    scanAction?: string | null
+    employeeCode?: string | null
+    employeeFullName?: string | null
   }
   security_incident?: Record<string, unknown>
 }

@@ -269,3 +269,24 @@ public sealed class SecurityIncidentRealtimeHandler(IHubContext<OccupancyHub>? h
     }
 }
 
+/// <summary>
+/// Đẩy thông báo thời gian thực khi nhân viên quay lại bàn sau phiên rời chỗ quá hạn
+/// để trang SOC tự cập nhật lại thẻ sự cố kèm tổng thời gian rời chỗ.
+/// </summary>
+public sealed class SeatAbsenceReturnedRealtimeHandler(IHubContext<OccupancyHub>? hubContext = null)
+    : IIntegrationEventHandler<SeatAbsenceReturnedIntegrationEvent>
+{
+    public async Task HandleAsync(
+        SeatAbsenceReturnedIntegrationEvent integrationEvent,
+        CancellationToken cancellationToken = default)
+    {
+        if (hubContext is null || !integrationEvent.WasProlongedAbsence)
+        {
+            return;
+        }
+
+        await hubContext.Clients.All
+            .SendAsync("SeatAbsenceReturned", integrationEvent, cancellationToken);
+    }
+}
+

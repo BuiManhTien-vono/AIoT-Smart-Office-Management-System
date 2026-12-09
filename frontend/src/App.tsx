@@ -7,12 +7,13 @@ import { ReportingHubPage } from './pages/reporting/ReportingHubPage'
 import { UserManagementPage } from './pages/reporting/UserManagementPage'
 import { EmployeeDirectoryPage } from './pages/biometrics/EmployeeDirectoryPage'
 import { DailyAttendancePage } from './pages/attendance/DailyAttendancePage'
+import { KioskStandalonePage } from './pages/attendance/KioskStandalonePage'
 import { ZoneEditorPage } from './pages/occupancy/ZoneEditorPage'
 import { LiveSeatMapPage } from './pages/occupancy/LiveSeatMapPage'
 import { SecuritySocPage } from './pages/security/SecuritySocPage'
 import { unauthorizedEvent } from './services/apiClient'
 import { signalrService } from './services/signalrService'
-import { readSession, saveSession } from './services/sessionStore'
+import { consumeSessionHandoff, readSession, saveSession } from './services/sessionStore'
 import { roles } from './types/auth.types'
 import type { Role, Session } from './types/auth.types'
 import './App.css'
@@ -40,8 +41,30 @@ const readPath = () => {
   return hash
 }
 
+function readInitialSession(): Session | null {
+  const existing = readSession()
+  if (existing) return existing
+
+  const hashQuery = window.location.hash.split('?')[1] || ''
+  if (hashQuery) {
+    const params = new URLSearchParams(hashQuery)
+    const handoff = params.get('handoff')
+    if (handoff) {
+      const transferred = consumeSessionHandoff(handoff)
+      if (transferred) {
+        params.delete('handoff')
+        const baseHash = window.location.hash.split('?')[0] || '#/kiosk'
+        const cleanQuery = params.toString()
+        window.history.replaceState(null, '', `${baseHash}${cleanQuery ? `?${cleanQuery}` : ''}`)
+        return transferred
+      }
+    }
+  }
+  return null
+}
+
 export default function App() {
-  const [session, setSession] = useState(readSession)
+  const [session, setSession] = useState(readInitialSession)
   const path = useSyncExternalStore(subscribePath, readPath)
   const [visitedPaths, setVisitedPaths] = useState<string[]>(() => [readPath()])
   const [routeNav, setRouteNav] = useState<{
@@ -116,6 +139,13 @@ export default function App() {
   }
 
   if (!session) return <LoginPage onLogin={login} />
+  if (path === '/kiosk') {
+    return (
+      <RouteGuard session={session} allowedRoles={roles}>
+        <KioskStandalonePage session={session} />
+      </RouteGuard>
+    )
+  }
   const route = routes.find(item => item.path === path)
   const links = routes.filter(item => (item.allowed as readonly Role[]).includes(session.user.role))
 

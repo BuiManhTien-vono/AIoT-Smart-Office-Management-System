@@ -39,6 +39,8 @@ export interface SecurityIncident {
   detectedAt: string
   resolvedAt?: string | null
   actionSummary: string
+  awayDurationSeconds?: number | null
+  returnedAt?: string | null
 }
 
 export interface PublicHoliday {

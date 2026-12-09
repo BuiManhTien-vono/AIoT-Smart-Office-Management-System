@@ -5,6 +5,7 @@ export interface Shift {
   startTime: string
   endTime: string
   graceMinutes: number
+  earlyCheckoutWindowMinutes?: number
   lunchStart?: string
   lunchEnd?: string
   isDefault: boolean
@@ -16,6 +17,7 @@ export interface CreateShiftInput {
   startTime: string
   endTime: string
   graceMinutes?: number
+  earlyCheckoutWindowMinutes?: number
   lunchStart?: string
   lunchEnd?: string
   isDefault?: boolean
@@ -46,6 +48,7 @@ export interface AttendanceRecord {
   adjustedByName?: string | null
   adjustedAt?: string | null
   departmentId?: string | null
+  scanAction?: string | null
 }
 
 export interface AdjustAttendanceInput {

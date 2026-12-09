@@ -9,6 +9,7 @@ public sealed class Shift : BaseEntity
     public TimeOnly StartTime { get; set; }
     public TimeOnly EndTime { get; set; }
     public int GraceMinutes { get; set; } = 15;
+    public int EarlyCheckoutWindowMinutes { get; set; } = 60;
     public TimeOnly? LunchStart { get; set; }
     public TimeOnly? LunchEnd { get; set; }
     public bool IsDefault { get; set; }

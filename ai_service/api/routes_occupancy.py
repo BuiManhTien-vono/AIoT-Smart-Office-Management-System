@@ -79,7 +79,9 @@ def get_configured_seats():
             "normalized_polygon": state.normalized_polygon,
             "assigned_employee_id": state.assigned_employee_id,
             "consecutive_absent_frames": state.consecutive_absent_frames,
-            "away_duration_sec": round(state.away_duration_sec, 1)
+            "away_duration_sec": round(state.away_duration_sec, 1),
+            "total_away_seconds_today": round(state.total_away_seconds_today, 1),
+            "last_away_duration_sec": round(state.last_away_duration_sec, 1)
         })
     return {
         "status": "success",
@@ -357,6 +359,9 @@ def detect_preview(
                 "seat_code": res["seat_name"],
                 "status": res["status"],
                 "away_duration_sec": res["away_duration_sec"],
+                "total_away_seconds_today": res.get("total_away_seconds_today", 0.0),
+                "last_away_duration_sec": res.get("last_away_duration_sec", 0.0),
+                "returned_from_away": res.get("returned_from_away", False),
                 "has_occupant": res["has_occupant"],
                 "is_alert": res["is_alert"]
             })

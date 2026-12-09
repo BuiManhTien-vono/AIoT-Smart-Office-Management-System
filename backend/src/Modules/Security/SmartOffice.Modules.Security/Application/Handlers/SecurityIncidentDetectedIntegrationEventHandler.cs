@@ -105,7 +105,10 @@ public sealed class SecurityIncidentDetectedIntegrationEventHandler(
             TicketStatus = isLevel1Ot ? "ACKNOWLEDGED" : "OPEN",
             ResolutionNote = isLevel1Ot ? "Tự động xác nhận: Nhân viên có lịch đăng ký làm thêm giờ (APPROVED_OVERTIME)." : null,
             DetectedAt = detectedAt,
-            ResolvedAt = isLevel1Ot ? detectedAt : null
+            ResolvedAt = isLevel1Ot ? detectedAt : null,
+            AwayDurationSeconds = integrationEvent.AwayDurationSeconds,
+            ReturnedAt = integrationEvent.ReturnedAt,
+            ActionSummary = integrationEvent.ActionSummary
         };
 
         dbContext.SecurityIncidents.Add(incident);

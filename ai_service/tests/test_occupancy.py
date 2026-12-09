@@ -196,6 +196,39 @@ class TestOccupancyModule(unittest.TestCase):
         self.assertEqual(len(level3_callbacks), 1)
         self.assertEqual(fake_backend.uploads[0][1], "SNAPSHOT")
 
+    def test_total_away_accumulates_on_return(self):
+        from datetime import datetime, timezone
+        test_seat = SeatBox(
+            seat_id="SEAT_RET",
+            seat_name="Bàn Quay Lại",
+            normalized_box=[0.1, 0.1, 0.5, 0.5],
+        )
+        pipeline = OccupancyPipeline(
+            seats=[test_seat],
+            away_alert_sec=15.0,
+            has_lunch_break=False,
+        )
+        head = HeadDetection((10, 10, 40, 40), (0.2, 0.2, 0.4, 0.4), (25, 25), (0.3, 0.3), 0.95, 0)
+        t0 = datetime(2026, 12, 9, 2, 0, 0, tzinfo=timezone.utc).timestamp()
+
+        # Ngồi tại bàn
+        res0 = pipeline.process_frame([head], current_time=t0)
+        self.assertEqual(res0[0]["status"], SeatStatus.PRESENT.value)
+        self.assertEqual(res0[0]["total_away_seconds_today"], 0.0)
+
+        # Rời bàn lúc t0+5, đến t0+25 là PROLONGED_AWAY (20s >= 15s)
+        pipeline.process_frame([], current_time=t0 + 5)
+        res_away = pipeline.process_frame([], current_time=t0 + 25)
+        self.assertEqual(res_away[0]["status"], SeatStatus.PROLONGED_AWAY.value)
+        self.assertAlmostEqual(res_away[0]["away_duration_sec"], 20.0, places=1)
+
+        # Quay lại bàn lúc t0+45 (tổng phiên rời 40s từ t0+5 -> t0+45)
+        res_ret = pipeline.process_frame([head], current_time=t0 + 45)
+        self.assertEqual(res_ret[0]["status"], SeatStatus.PRESENT.value)
+        self.assertTrue(res_ret[0]["returned_from_away"])
+        self.assertAlmostEqual(res_ret[0]["last_away_duration_sec"], 40.0, places=1)
+        self.assertAlmostEqual(res_ret[0]["total_away_seconds_today"], 40.0, places=1)
+
 
 if __name__ == "__main__":
     unittest.main()

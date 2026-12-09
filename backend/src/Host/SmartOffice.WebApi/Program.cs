@@ -112,6 +112,11 @@ static async Task SeedInitialDemoDataAsync(IServiceProvider rootProvider)
                 ALTER TABLE security.security_incidents ADD COLUMN IF NOT EXISTS incident_type VARCHAR(50) NOT NULL DEFAULT 'SECURITY_BREACH';
                 ALTER TABLE security.security_incidents ADD COLUMN IF NOT EXISTS seat_code VARCHAR(50);
                 ALTER TABLE security.security_incidents ADD COLUMN IF NOT EXISTS severity VARCHAR(20) NOT NULL DEFAULT 'MEDIUM';
+                ALTER TABLE security.security_incidents ADD COLUMN IF NOT EXISTS away_duration_seconds INT;
+                ALTER TABLE security.security_incidents ADD COLUMN IF NOT EXISTS returned_at TIMESTAMPTZ;
+                ALTER TABLE security.security_incidents ADD COLUMN IF NOT EXISTS action_summary VARCHAR(500);
+                ALTER TABLE IF EXISTS occupancy.seats ADD COLUMN IF NOT EXISTS total_away_seconds_today INT NOT NULL DEFAULT 0;
+                ALTER TABLE IF EXISTS occupancy.seats ADD COLUMN IF NOT EXISTS away_started_at TIMESTAMPTZ;
                 """);
         }
 
@@ -168,6 +173,9 @@ static async Task SeedInitialDemoDataAsync(IServiceProvider rootProvider)
                 ALTER TABLE IF EXISTS attendance.shifts
                     ALTER COLUMN lunch_start DROP NOT NULL,
                     ALTER COLUMN lunch_end DROP NOT NULL;
+
+                ALTER TABLE IF EXISTS attendance.shifts
+                    ADD COLUMN IF NOT EXISTS early_checkout_window_minutes INT NOT NULL DEFAULT 60;
                 """);
         }
 

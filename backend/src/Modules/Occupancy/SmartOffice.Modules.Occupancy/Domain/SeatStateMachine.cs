@@ -41,7 +41,9 @@ public static class SeatStateMachine
         bool HasApprovedExemption = false,
         bool IsPaidExemption = false,
         string? ExemptionLeaveType = null,
-        bool? HasLunchBreak = null);
+        bool? HasLunchBreak = null,
+        int CurrentTotalAwaySecondsToday = 0,
+        DateTimeOffset? AwayStartedAtUtc = null);
 
     public sealed record StateEvaluationOutcome(
         string PreviousState,
@@ -55,7 +57,12 @@ public static class SeatStateMachine
         bool ProlongedAbsenceAlertTriggered,
         bool WrongSeatAlertTriggered,
         string Message,
-        bool UnauthorizedAccessOnLeaveTriggered = false);
+        bool UnauthorizedAccessOnLeaveTriggered = false,
+        int UpdatedTotalAwaySecondsToday = 0,
+        DateTimeOffset? UpdatedAwayStartedAtUtc = null,
+        bool ReturnedFromAbsence = false,
+        int ReturnedAwayDurationSeconds = 0,
+        bool WasProlongedAbsence = false);
 
     public static StateEvaluationOutcome Evaluate(StateEvaluationContext ctx)
     {
@@ -78,7 +85,9 @@ public static class SeatStateMachine
                 IsLunchMuted: false,
                 ProlongedAbsenceAlertTriggered: false,
                 WrongSeatAlertTriggered: false,
-                Message: "Bỏ qua sự kiện đến trễ (capturedAtUtc < stateUpdatedAt).");
+                Message: "Bỏ qua sự kiện đến trễ (capturedAtUtc < stateUpdatedAt).",
+                UpdatedTotalAwaySecondsToday: ctx.CurrentTotalAwaySecondsToday,
+                UpdatedAwayStartedAtUtc: ctx.AwayStartedAtUtc);
         }
 
         var elapsedSeconds = Math.Max(0, (int)Math.Floor(elapsedSecondsRaw));
@@ -117,7 +126,9 @@ public static class SeatStateMachine
                         ProlongedAbsenceAlertTriggered: false,
                         WrongSeatAlertTriggered: changedToWrongSeat,
                         Message: $"Cảnh báo xâm nhập vị trí bàn của nhân viên đang nghỉ phép ({ctx.ExemptionLeaveType ?? "APPROVED_LEAVE"}).",
-                        UnauthorizedAccessOnLeaveTriggered: changedToWrongSeat);
+                        UnauthorizedAccessOnLeaveTriggered: changedToWrongSeat,
+                        UpdatedTotalAwaySecondsToday: ctx.CurrentTotalAwaySecondsToday,
+                        UpdatedAwayStartedAtUtc: null);
                 }
 
                 // Nếu là công vụ (OFFICIAL_DUTY) và chính chủ quay lại bàn -> ghi nhận PRESENT bình thường
@@ -137,7 +148,9 @@ public static class SeatStateMachine
                         ProlongedAbsenceAlertTriggered: false,
                         WrongSeatAlertTriggered: false,
                         Message: $"Không ghi nhận có mặt (PRESENT): Chủ bàn đang trong khung giờ nghỉ phép ({ctx.ExemptionLeaveType ?? "APPROVED_LEAVE"}).",
-                        UnauthorizedAccessOnLeaveTriggered: false);
+                        UnauthorizedAccessOnLeaveTriggered: false,
+                        UpdatedTotalAwaySecondsToday: ctx.CurrentTotalAwaySecondsToday,
+                        UpdatedAwayStartedAtUtc: null);
                 }
             }
 
@@ -155,6 +168,26 @@ public static class SeatStateMachine
                 updatedActiveSeconds += elapsedSeconds;
             }
 
+            // Nếu nhân viên vừa quay lại bàn (TEMP_AWAY / PROLONGED_AWAY -> PRESENT) -> tính tổng thời gian phiên rời chỗ và cộng dồn vào TotalAwaySecondsToday
+            int updatedTotalAwaySeconds = ctx.CurrentTotalAwaySecondsToday;
+            bool returnedFromAbsence = false;
+            int returnedAwayDurationSeconds = 0;
+            bool wasProlongedAbsence = false;
+            if (targetOccupiedState == StatePresent && (prevState == StateTempAway || prevState == StateProlongedAway))
+            {
+                var rawSessionAway = ctx.AwayStartedAtUtc.HasValue
+                    ? (int)Math.Floor((ctx.CapturedAtUtc - ctx.AwayStartedAtUtc.Value).TotalSeconds)
+                    : elapsedSeconds;
+                var sessionAwaySeconds = Math.Max(elapsedSeconds, Math.Max(0, rawSessionAway));
+                if (sessionAwaySeconds > 0)
+                {
+                    updatedTotalAwaySeconds += sessionAwaySeconds;
+                    returnedFromAbsence = true;
+                    returnedAwayDurationSeconds = sessionAwaySeconds;
+                    wasProlongedAbsence = prevState == StateProlongedAway;
+                }
+            }
+
             bool triggerWrongSeatAlert = isWrongSeat && prevState != StateWrongSeat;
 
             return new StateEvaluationOutcome(
@@ -162,7 +195,7 @@ public static class SeatStateMachine
                 NewState: targetOccupiedState,
                 StateChanged: changed,
                 IsIgnoredOutOfOrder: false,
-                PreviousStateDurationSeconds: elapsedSeconds,
+                PreviousStateDurationSeconds: returnedFromAbsence ? returnedAwayDurationSeconds : elapsedSeconds,
                 UpdatedActiveSecondsToday: updatedActiveSeconds,
                 UpdatedStateTimestampUtc: ctx.CapturedAtUtc,
                 IsLunchMuted: isLunchWindow,
@@ -170,7 +203,14 @@ public static class SeatStateMachine
                 WrongSeatAlertTriggered: triggerWrongSeatAlert,
                 Message: isWrongSeat
                     ? "Cảnh báo ngồi sai vị trí đã phân bổ (WRONG_SEAT)."
-                    : "Ghi nhận nhân viên đang hiện diện tại bàn (PRESENT).");
+                    : returnedFromAbsence
+                        ? $"Nhân viên đã quay lại bàn sau {returnedAwayDurationSeconds} giây rời chỗ (PRESENT)."
+                        : "Ghi nhận nhân viên đang hiện diện tại bàn (PRESENT).",
+                UpdatedTotalAwaySecondsToday: updatedTotalAwaySeconds,
+                UpdatedAwayStartedAtUtc: null,
+                ReturnedFromAbsence: returnedFromAbsence,
+                ReturnedAwayDurationSeconds: returnedAwayDurationSeconds,
+                WasProlongedAbsence: wasProlongedAbsence);
         }
 
         // 3. Trường hợp KHÔNG CÓ NGƯỜI TẠI BÀN (IsOccupied == false)
@@ -190,7 +230,9 @@ public static class SeatStateMachine
                 WrongSeatAlertTriggered: false,
                 Message: ctx.AssignedEmployeeId.HasValue
                     ? "Bàn làm việc đang trống, nhân viên chưa vào bàn (EMPTY)."
-                    : "Bàn trống chưa phân bổ nhân viên (EMPTY).");
+                    : "Bàn trống chưa phân bổ nhân viên (EMPTY).",
+                UpdatedTotalAwaySecondsToday: ctx.CurrentTotalAwaySecondsToday,
+                UpdatedAwayStartedAtUtc: null);
         }
 
         // Tính tổng thời gian vắng mặt liên tục (ưu tiên số giây thực tế do AI Service đo, fallback sang elapsedSeconds nếu AI không truyền)
@@ -214,7 +256,9 @@ public static class SeatStateMachine
                 IsLunchMuted: isLunchWindow,
                 ProlongedAbsenceAlertTriggered: false,
                 WrongSeatAlertTriggered: false,
-                Message: $"Bộ lọc Anti-Flicker giữ nguyên trạng thái {prevState} (vắng {awaySeconds}s / {awayFrames} frames < ngưỡng 3s / 15 frames).");
+                Message: $"Bộ lọc Anti-Flicker giữ nguyên trạng thái {prevState} (vắng {awaySeconds}s / {awayFrames} frames < ngưỡng 3s / 15 frames).",
+                UpdatedTotalAwaySecondsToday: ctx.CurrentTotalAwaySecondsToday,
+                UpdatedAwayStartedAtUtc: ctx.AwayStartedAtUtc);
         }
 
         // Nếu vừa rời khỏi trạng thái PRESENT hoặc đang trong thời gian công vụ/nghỉ có lương (OFFICIAL_DUTY...),
@@ -253,7 +297,9 @@ public static class SeatStateMachine
                     IsLunchMuted: isLunchWindow,
                     ProlongedAbsenceAlertTriggered: false,
                     WrongSeatAlertTriggered: false,
-                    Message: $"Nhân viên đang vắng mặt có phép ({leaveLabel} - {paidLabel}): Tạm ngắt cảnh báo vắng mặt quá hạn.");
+                    Message: $"Nhân viên đang vắng mặt có phép ({leaveLabel} - {paidLabel}): Tạm ngắt cảnh báo vắng mặt quá hạn.",
+                    UpdatedTotalAwaySecondsToday: ctx.CurrentTotalAwaySecondsToday,
+                    UpdatedAwayStartedAtUtc: null);
             }
 
             if (isLunchWindow)
@@ -273,10 +319,13 @@ public static class SeatStateMachine
                     IsLunchMuted: true,
                     ProlongedAbsenceAlertTriggered: false,
                     WrongSeatAlertTriggered: false,
-                    Message: $"Đang trong khung giờ nghỉ trưa ({effectiveLunchStart:HH:mm} - {effectiveLunchEnd:HH:mm}): Tạm ngắt cảnh báo vắng mặt quá hạn (Lunchtime Mute).");
+                    Message: $"Đang trong khung giờ nghỉ trưa ({effectiveLunchStart:HH:mm} - {effectiveLunchEnd:HH:mm}): Tạm ngắt cảnh báo vắng mặt quá hạn (Lunchtime Mute).",
+                    UpdatedTotalAwaySecondsToday: ctx.CurrentTotalAwaySecondsToday,
+                    UpdatedAwayStartedAtUtc: null);
             }
 
             bool changedToProlonged = prevState != StateProlongedAway;
+            var prolongedAwayStart = ctx.AwayStartedAtUtc ?? ctx.CapturedAtUtc.AddSeconds(-awaySeconds);
             return new StateEvaluationOutcome(
                 PreviousState: prevState,
                 NewState: StateProlongedAway,
@@ -288,11 +337,16 @@ public static class SeatStateMachine
                 IsLunchMuted: false,
                 ProlongedAbsenceAlertTriggered: changedToProlonged,
                 WrongSeatAlertTriggered: false,
-                Message: $"Cảnh báo vắng mặt quá hạn ({awaySeconds} giây >= {threshold} giây).");
+                Message: $"Cảnh báo vắng mặt quá hạn ({awaySeconds} giây >= {threshold} giây).",
+                UpdatedTotalAwaySecondsToday: ctx.CurrentTotalAwaySecondsToday,
+                UpdatedAwayStartedAtUtc: prolongedAwayStart);
         }
 
         // 3.4. Vắng mặt tạm thời (>= 3s/15 frames và < 15 phút) -> TEMP_AWAY
         bool changedToTemp = prevState != StateTempAway;
+        DateTimeOffset? tempAwayStart = (ctx.HasApprovedExemption || isLunchWindow)
+            ? null
+            : (ctx.AwayStartedAtUtc ?? ctx.CapturedAtUtc.AddSeconds(-awaySeconds));
         return new StateEvaluationOutcome(
             PreviousState: prevState,
             NewState: StateTempAway,
@@ -308,7 +362,9 @@ public static class SeatStateMachine
             WrongSeatAlertTriggered: false,
             Message: ctx.HasApprovedExemption
                 ? $"Nhân viên đang vắng mặt có phép ({ctx.ExemptionLeaveType ?? "APPROVED_LEAVE"} - {(ctx.IsPaidExemption ? "có lương" : "không lương")})."
-                : $"Nhân viên tạm rời vị trí làm việc ({awaySeconds} giây < {threshold} giây).");
+                : $"Nhân viên tạm rời vị trí làm việc ({awaySeconds} giây < {threshold} giây).",
+            UpdatedTotalAwaySecondsToday: ctx.CurrentTotalAwaySecondsToday,
+            UpdatedAwayStartedAtUtc: tempAwayStart);
     }
 }
 

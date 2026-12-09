@@ -39,7 +39,9 @@ public sealed record SecurityIncidentResponse(
     DateTimeOffset DetectedAt,
     DateTimeOffset? ResolvedAt,
     string ActionSummary,
-    string? ResolvedByName = null);
+    string? ResolvedByName = null,
+    int? AwayDurationSeconds = null,
+    DateTimeOffset? ReturnedAt = null);
 
 public sealed record SecurityEvidenceUploadResponse(
     Guid IncidentId,

@@ -34,6 +34,8 @@ class SeatState:
     consecutive_present_frames: int = 0
     away_start_time: Optional[float] = None
     away_duration_sec: float = 0.0
+    total_away_seconds_today: float = 0.0
+    last_away_duration_sec: float = 0.0
     occupant_head: Optional[Any] = None
     is_alert: bool = False
     is_lunch_muted: bool = False

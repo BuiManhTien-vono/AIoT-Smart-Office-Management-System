@@ -15,7 +15,7 @@ import { FaceEnrollmentModal } from '../../components/biometrics/FaceEnrollmentM
 import { CreateEmployeeWithBiometricsModal } from '../../components/biometrics/CreateEmployeeWithBiometricsModal';
 import { EditEmployeeModal } from '../../components/biometrics/EditEmployeeModal';
 import { DeleteEmployeeConfirmModal } from '../../components/biometrics/DeleteEmployeeConfirmModal';
-import { LiveGateCheckinCard } from '../../components/biometrics/LiveGateCheckinCard';
+import { openKioskWindow } from '../../services/sessionStore';
 import './biometrics.css';
 
 interface EmployeeDirectoryPageProps {
@@ -227,18 +227,18 @@ export function EmployeeDirectoryPage({ session }: EmployeeDirectoryPageProps) {
         </button>
         <button
           type="button"
-          className={`subnav-tab ${activeTab === 'gate_test' ? 'active' : ''}`}
-          onClick={() => handleTabChange('gate_test')}
+          className="subnav-tab"
+          onClick={() => {
+            openKioskWindow(session);
+          }}
         >
-          <Icon name="camera" size={18} /> 2. Quét mặt Chấm công (Camera Kiosk)
+          <Icon name="camera" size={18} /> 2. Quét mặt Chấm công (Camera Kiosk) ↗
         </button>
       </div>
 
-      {/* Nội dung Tab có hiệu ứng chuyển cảnh theo hướng */}
+      {/* Nội dung Tab Danh bạ nhân viên */}
       <div key={`${activeTab}-${selectedDeptId}`} className={`subtab-stage ${tabSlideDir}`}>
-        {activeTab === 'gate_test' ? (
-          <LiveGateCheckinCard />
-        ) : (
+        {(
           <>
             {/* Filters Bar */}
             <div className="panel biometrics-filter-toolbar">

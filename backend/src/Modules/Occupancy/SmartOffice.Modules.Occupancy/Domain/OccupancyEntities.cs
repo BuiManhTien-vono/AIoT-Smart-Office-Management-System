@@ -24,6 +24,8 @@ public sealed class Seat : BaseEntity
     public string PolygonPointsJson { get; set; } = "[]";
     public string CurrentState { get; set; } = "EMPTY";
     public int ActiveSecondsToday { get; set; }
+    public int TotalAwaySecondsToday { get; set; }
+    public DateTimeOffset? AwayStartedAt { get; set; }
     public DateTimeOffset StateUpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 

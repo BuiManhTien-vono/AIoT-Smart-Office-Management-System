@@ -93,6 +93,7 @@ public sealed class AttendanceService(
         }
 
         // Bước 2: Khởi tạo entity Shift và lưu xuống DB
+        var earlyCheckoutWindow = Math.Clamp(request.EarlyCheckoutWindowMinutes, 0, 360);
         var shift = new Shift
         {
             ShiftCode = code,
@@ -100,6 +101,7 @@ public sealed class AttendanceService(
             StartTime = request.StartTime,
             EndTime = request.EndTime,
             GraceMinutes = request.GraceMinutes,
+            EarlyCheckoutWindowMinutes = earlyCheckoutWindow,
             LunchStart = request.LunchStart,
             LunchEnd = request.LunchEnd,
             IsDefault = request.IsDefault
@@ -117,7 +119,8 @@ public sealed class AttendanceService(
             shift.GraceMinutes,
             shift.LunchStart,
             shift.LunchEnd,
-            shift.IsDefault));
+            shift.IsDefault,
+            shift.EarlyCheckoutWindowMinutes));
     }
 
 
@@ -163,6 +166,7 @@ public sealed class AttendanceService(
         shift.StartTime = request.StartTime;
         shift.EndTime = request.EndTime;
         shift.GraceMinutes = request.GraceMinutes;
+        shift.EarlyCheckoutWindowMinutes = Math.Clamp(request.EarlyCheckoutWindowMinutes, 0, 360);
         shift.LunchStart = request.LunchStart;
         shift.LunchEnd = request.LunchEnd;
         shift.IsDefault = request.IsDefault;
@@ -178,7 +182,8 @@ public sealed class AttendanceService(
             shift.GraceMinutes,
             shift.LunchStart,
             shift.LunchEnd,
-            shift.IsDefault));
+            shift.IsDefault,
+            shift.EarlyCheckoutWindowMinutes));
     }
 
 
@@ -233,7 +238,8 @@ public sealed class AttendanceService(
                 s.GraceMinutes,
                 s.LunchStart,
                 s.LunchEnd,
-                s.IsDefault))
+                s.IsDefault,
+                s.EarlyCheckoutWindowMinutes))
             .ToListAsync(ct);
     }
 
@@ -383,7 +389,8 @@ public sealed class AttendanceService(
                     ? $"Ghi nhận vào ca (Đi muộn {lateMinutes} phút)."
                     : "Ghi nhận vào ca đúng giờ.",
                 ct,
-                employee.DepartmentId));
+                employee.DepartmentId,
+                scanAction: "CHECK_IN"));
         }
 
         // Bước 9: Đã có log hôm nay -> Kiểm tra bộ lọc chống quét trùng lặp 5 phút (FR-ATT-03: Debounce 300 giây)
@@ -392,20 +399,58 @@ public sealed class AttendanceService(
             var elapsedSeconds = (nowUtc - existingLog.LastSeenTime.Value).TotalSeconds;
             if (elapsedSeconds >= 0 && elapsedSeconds < DebounceWindowSeconds)
             {
+                var isAlreadyOut = existingLog.CheckOutTime.HasValue;
+                var lastRefTime = existingLog.CheckOutTime ?? existingLog.CheckInTime ?? existingLog.LastSeenTime.Value;
+                var lastLocalTime = request.TimestampUtc.HasValue
+                    ? TimeOnly.FromDateTime(lastRefTime.DateTime)
+                    : VietnamDateTime.ToVietnamTimeOnly(lastRefTime);
                 return Result.Success(await MapAttendanceRecordResponseAsync(
                     existingLog,
                     employee.FullName,
                     isDebounced: true,
-                    message: $"Bỏ qua quét trùng lặp trong cửa sổ 5 phút (cách lần trước {elapsedSeconds:F0} giây).",
+                    message: isAlreadyOut
+                        ? $"Bạn đã chấm công ra ca lúc {lastLocalTime:HH:mm} rồi (cách lần trước {elapsedSeconds:F0} giây)."
+                        : $"Bạn đã chấm công vào ca lúc {lastLocalTime:HH:mm} rồi (cách lần trước {elapsedSeconds:F0} giây).",
                     ct,
-                    employee.DepartmentId));
+                    employee.DepartmentId,
+                    scanAction: isAlreadyOut ? "ALREADY_CHECKED_OUT" : "ALREADY_CHECKED_IN"));
             }
         }
 
-        // Bước 10: Qua cửa sổ 5 phút -> Cập nhật Giờ ra về (Check-out - FR-ATT-05) và tính phút về sớm nếu ra trước effectiveEndTime
+        // Bước 9.5: Kiểm tra cửa sổ mở chấm công ra ca theo cấu hình ca làm việc (EarlyCheckoutWindowMinutes)
+        // Tránh logic sai: quét lần 1 vào ca, quét lần 2 giữa ca bị tính ngay là ra về sớm.
+        if (effectiveEndTime > effectiveStartTime)
+        {
+            var effectiveShiftMinutes = (int)(effectiveEndTime - effectiveStartTime).TotalMinutes;
+            var effectiveEarlyWindow = Math.Clamp(
+                shift.EarlyCheckoutWindowMinutes,
+                0,
+                Math.Max(0, effectiveShiftMinutes / 2));
+            var checkoutOpenTime = effectiveEndTime.AddMinutes(-effectiveEarlyWindow);
+
+            if (currentTimeOfDay < checkoutOpenTime)
+            {
+                var checkInRef = existingLog.CheckInTime ?? existingLog.LastSeenTime ?? nowUtc;
+                var checkInLocal = request.TimestampUtc.HasValue
+                    ? TimeOnly.FromDateTime(checkInRef.DateTime)
+                    : VietnamDateTime.ToVietnamTimeOnly(checkInRef);
+                return Result.Success(await MapAttendanceRecordResponseAsync(
+                    existingLog,
+                    employee.FullName,
+                    isDebounced: true,
+                    message: $"Bạn đã chấm công vào ca lúc {checkInLocal:HH:mm} rồi. Cửa sổ chấm công ra ca mở từ {checkoutOpenTime:HH:mm} (trước giờ tan ca {effectiveEarlyWindow} phút).",
+                    ct,
+                    employee.DepartmentId,
+                    scanAction: "ALREADY_CHECKED_IN"));
+            }
+        }
+
+        // Bước 10: Đã vào cửa sổ chấm công ra ca -> Cập nhật Giờ ra về (Check-out - FR-ATT-05) và tính về sớm hoặc đúng giờ
         existingLog.CheckOutTime = nowUtc;
         existingLog.LastSeenTime = nowUtc;
 
+        string checkOutScanAction;
+        string checkOutMessage;
         if (currentTimeOfDay < effectiveEndTime)
         {
             existingLog.EarlyLeaveMinutes = (int)Math.Ceiling((effectiveEndTime - currentTimeOfDay).TotalMinutes);
@@ -413,6 +458,8 @@ public sealed class AttendanceService(
             {
                 existingLog.Status = "EARLY_LEAVE";
             }
+            checkOutScanAction = "CHECK_OUT_EARLY";
+            checkOutMessage = $"Ghi nhận ra ca (Về sớm {existingLog.EarlyLeaveMinutes} phút).";
         }
         else
         {
@@ -422,6 +469,8 @@ public sealed class AttendanceService(
             {
                 existingLog.Status = existingLog.LateMinutes > 0 ? "LATE" : "ON_TIME";
             }
+            checkOutScanAction = "CHECK_OUT_ON_TIME";
+            checkOutMessage = "Ghi nhận ra ca đúng giờ.";
         }
 
         await dbContext.SaveChangesAsync(ct);
@@ -443,9 +492,10 @@ public sealed class AttendanceService(
             existingLog,
             employee.FullName,
             isDebounced: false,
-            message: "Cập nhật giờ ra ca thành công.",
+            message: checkOutMessage,
             ct,
-            employee.DepartmentId));
+            employee.DepartmentId,
+            scanAction: checkOutScanAction));
     }
 
     /// <summary>
@@ -2004,7 +2054,8 @@ public sealed class AttendanceService(
         bool isDebounced,
         string message,
         CancellationToken ct,
-        Guid? departmentId = null)
+        Guid? departmentId = null,
+        string? scanAction = null)
     {
         string? snapshotPresignedUrl = null;
         if (!string.IsNullOrWhiteSpace(log.CheckinSnapshotKey))
@@ -2037,7 +2088,8 @@ public sealed class AttendanceService(
             log.AdjustedByUserId,
             log.AdjustedByName,
             log.AdjustedAt,
-            departmentId);
+            departmentId,
+            scanAction);
     }
 
     /// <summary>

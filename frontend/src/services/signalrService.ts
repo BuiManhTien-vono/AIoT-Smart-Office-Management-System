@@ -19,6 +19,7 @@ import type {
   SeatStateChangedEvent,
   ProlongedAbsenceAlertEvent,
   WrongSeatAlertEvent,
+  SeatAbsenceReturnedEvent,
 } from '../types/occupancy.types'
 
 const configuredBase = (import.meta.env.VITE_BACKEND_API_URL || 'http://localhost:5155').replace(/\/+$/, '')
@@ -40,6 +41,7 @@ export type ConnectionStateListener = (state: HubConnectionState) => void
 export type SeatStateListener = (event: SeatStateChangedEvent) => void
 export type ProlongedAbsenceListener = (event: ProlongedAbsenceAlertEvent) => void
 export type WrongSeatListener = (event: WrongSeatAlertEvent) => void
+export type SeatAbsenceReturnedListener = (event: SeatAbsenceReturnedEvent) => void
 
 /** Sự kiện đẩy tức thời khi có nhân viên quẹt mặt qua cổng hoặc hệ thống chốt vắng mặt. */
 export interface AttendanceRecordedEvent {
@@ -86,6 +88,7 @@ export class OccupancySignalRService {
   private wrongSeatListeners = new Set<WrongSeatListener>()
   private attendanceRecordedListeners = new Set<AttendanceRecordedListener>()
   private securityAlertListeners = new Set<SecurityAlertListener>()
+  private seatAbsenceReturnedListeners = new Set<SeatAbsenceReturnedListener>()
   private activeToken: string | null = null
 
   /** Trả về trạng thái kết nối hiện tại của Hub (`Connected`, `Connecting`, `Reconnecting`, `Disconnected`). */
@@ -187,6 +190,17 @@ export class OccupancySignalRService {
       })
     })
 
+    // Lắng nghe sự kiện SeatAbsenceReturned (Nhân viên quay lại bàn sau phiên rời chỗ quá hạn)
+    this.connection.on('SeatAbsenceReturned', (event: SeatAbsenceReturnedEvent) => {
+      this.seatAbsenceReturnedListeners.forEach(listener => {
+        try {
+          listener(event)
+        } catch (err) {
+          console.error('[SignalR] Error in seatAbsenceReturnedListener', err)
+        }
+      })
+    })
+
     try {
       await this.connection.start()
       this.notifyState(HubConnectionState.Connected)
@@ -279,6 +293,12 @@ export class OccupancySignalRService {
   public onSecurityAlert(listener: SecurityAlertListener): () => void {
     this.securityAlertListeners.add(listener)
     return () => this.securityAlertListeners.delete(listener)
+  }
+
+  /** Đăng ký nhận thông báo khi nhân viên quay lại chỗ ngồi sau phiên rời chỗ quá hạn. */
+  public onSeatAbsenceReturned(listener: SeatAbsenceReturnedListener): () => void {
+    this.seatAbsenceReturnedListeners.add(listener)
+    return () => this.seatAbsenceReturnedListeners.delete(listener)
   }
 
   /** Phát thông báo trạng thái kết nối tới toàn bộ listener, cô lập lỗi từng callback để không làm đứt chuỗi. */

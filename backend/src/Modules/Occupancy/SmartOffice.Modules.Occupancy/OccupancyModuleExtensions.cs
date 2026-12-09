@@ -41,6 +41,7 @@ public static class OccupancyModuleExtensions
         services.AddScoped<IIntegrationEventHandler<AttendanceLogRemovedIntegrationEvent>, AttendanceLogRemovedRealtimeHandler>();
         services.AddScoped<IIntegrationEventHandler<LeaveRequestCreatedIntegrationEvent>, LeaveRequestCreatedRealtimeHandler>();
         services.AddScoped<IIntegrationEventHandler<SecurityIncidentDetectedIntegrationEvent>, SecurityIncidentRealtimeHandler>();
+        services.AddScoped<IIntegrationEventHandler<SeatAbsenceReturnedIntegrationEvent>, SeatAbsenceReturnedRealtimeHandler>();
 
         return services;
     }

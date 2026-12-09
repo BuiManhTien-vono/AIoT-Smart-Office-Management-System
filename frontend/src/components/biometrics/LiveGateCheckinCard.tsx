@@ -15,7 +15,14 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { Icon } from '../common/Icon';
 import { testGateCheckin } from '../../services/biometricsService';
+import { openKioskWindow, readSession } from '../../services/sessionStore';
+import type { Session } from '../../types/auth.types';
 import type { AiGateCheckinResponse } from '../../types/biometrics.types';
+import {
+  KIOSK_BROADCAST_CHANNEL,
+  startKioskTicker,
+  type KioskBroadcastMessage,
+} from '../../utils/kioskTicker';
 
 type LiveScanStatus =
   | 'IDLE'
@@ -27,8 +34,21 @@ type LiveScanStatus =
   | 'SUCCESS'
   | 'BACKEND_ERROR';
 
-export function LiveGateCheckinCard() {
+interface LiveGateCheckinCardProps {
+  session?: Session | null;
+  standaloneMode?: boolean;
+  initialCameraId?: string;
+  onScanSuccess?: (data: AiGateCheckinResponse) => void;
+}
+
+export function LiveGateCheckinCard({
+  session = null,
+  standaloneMode = false,
+  initialCameraId = 'GATE_CAM_ENTRANCE_01',
+  onScanSuccess,
+}: LiveGateCheckinCardProps = {}) {
   const [useWebcam, setUseWebcam] = useState<boolean>(true);
+  const [remoteKioskActive, setRemoteKioskActive] = useState<boolean>(false);
   // Scan mode: 'auto' (luôn quét liên tục) or 'manual' (quét khi bấm nút)
   const [scanMode, setScanMode] = useState<'auto' | 'manual'>('auto');
   const [isScanning, setIsScanning] = useState<boolean>(true);
@@ -44,7 +64,7 @@ export function LiveGateCheckinCard() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [cameraId, setCameraId] = useState<string>('GATE_CAM_ENTRANCE_01');
+  const [cameraId, setCameraId] = useState<string>(initialCameraId);
   const [result, setResult] = useState<AiGateCheckinResponse | null>(null);
 
   // Cooldown timer ref sau khi nhận diện thành công
@@ -74,6 +94,16 @@ export function LiveGateCheckinCard() {
         video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
       });
       streamRef.current = mediaStream;
+      if (standaloneMode) {
+        mediaStream.getVideoTracks().forEach((track) => {
+          track.onended = () => {
+            setStatusMessage('Webcam tạm ngắt kết nối. Đang tự động kết nối lại...');
+            window.setTimeout(() => {
+              void startWebcam();
+            }, 3000);
+          };
+        });
+      }
       if (videoRef.current) {
         videoRef.current.srcObject = mediaStream;
         await videoRef.current.play().catch(() => {});
@@ -86,7 +116,39 @@ export function LiveGateCheckinCard() {
       setStatusMessage('Không thể mở Webcam. Vui lòng cấp quyền camera hoặc tải ảnh từ máy tính.');
       setUseWebcam(false);
     }
-  }, [stopWebcam]);
+  }, [stopWebcam, standaloneMode]);
+
+  // Nếu ở chế độ nhúng (không phải tab Kiosk độc lập), tự phát hiện tab Kiosk độc lập để tránh xung đột Webcam
+  useEffect(() => {
+    if (standaloneMode || typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel(KIOSK_BROADCAST_CHANNEL);
+    let lastHeartbeat = 0;
+
+    channel.onmessage = (evt: MessageEvent<KioskBroadcastMessage>) => {
+      const msg = evt.data;
+      if (!msg) return;
+      if (msg.type === 'KIOSK_HEARTBEAT') {
+        lastHeartbeat = Date.now();
+        setRemoteKioskActive(true);
+        setUseWebcam(false);
+      } else if (msg.type === 'KIOSK_CLOSED') {
+        lastHeartbeat = 0;
+        setRemoteKioskActive(false);
+      }
+    };
+
+    const watchdog = window.setInterval(() => {
+      if (lastHeartbeat > 0 && Date.now() - lastHeartbeat > 7000) {
+        lastHeartbeat = 0;
+        setRemoteKioskActive(false);
+      }
+    }, 3000);
+
+    return () => {
+      window.clearInterval(watchdog);
+      channel.close();
+    };
+  }, [standaloneMode]);
 
   useEffect(() => {
     if (useWebcam) {
@@ -197,18 +259,28 @@ export function LiveGateCheckinCard() {
         setScanStatus('SUCCESS');
         const empName = data.identification?.fullName || 'Nhân viên';
         const isDebounced = Boolean(data.attendance?.isDebounced);
+        const scanAction = data.attendance?.scanAction;
+        const backendMsg = data.attendance?.message;
 
-        if (isDebounced) {
-          setStatusMessage(`${empName} đã chấm công trước đó. Chuẩn bị người tiếp theo...`);
+        if (isDebounced || scanAction === 'ALREADY_CHECKED_IN' || scanAction === 'ALREADY_CHECKED_OUT') {
+          setStatusMessage(
+            backendMsg
+              ? `${empName}: ${backendMsg}`
+              : `${empName} đã chấm công trước đó. Chuẩn bị người tiếp theo...`
+          );
+        } else if (scanAction === 'CHECK_OUT_EARLY' || data.attendance?.status === 'EARLY_LEAVE') {
+          const earlyM = data.attendance?.earlyLeaveMinutes ? ` (${data.attendance.earlyLeaveMinutes} phút)` : '';
+          setStatusMessage(`⏳ RA CA VỀ SỚM: ${empName}${earlyM}!`);
+        } else if (scanAction === 'CHECK_OUT_ON_TIME') {
+          setStatusMessage(`✅ RA CA ĐÚNG GIỜ: ${empName}!`);
         } else if (data.attendance?.status === 'LATE') {
           const lateM = data.attendance.lateMinutes ? ` (${data.attendance.lateMinutes} phút)` : '';
-          setStatusMessage(`⚠️ ĐIỂM DANH: ${empName} - ĐI MUỘN${lateM}!`);
-        } else if (data.attendance?.status === 'EARLY_LEAVE') {
-          const earlyM = data.attendance.earlyLeaveMinutes ? ` (${data.attendance.earlyLeaveMinutes} phút)` : '';
-          setStatusMessage(`⏳ ĐIỂM DANH: ${empName} - VỀ SỚM${earlyM}!`);
+          setStatusMessage(`⚠️ VÀO CA ĐI MUỘN: ${empName}${lateM}!`);
         } else {
-          setStatusMessage(`ĐIỂM DANH THÀNH CÔNG: ${empName}!`);
+          setStatusMessage(`✅ ĐIỂM DANH THÀNH CÔNG: ${empName}!`);
         }
+
+        onScanSuccess?.(data);
 
         // Tạm dừng 3s đếm ngược hiển thị kết quả, rồi TỰ ĐỘNG QUÉT TIẾP NGƯỜI MỚI (chế độ Kiosk Auto)
         triggerKioskCooldown();
@@ -262,32 +334,21 @@ export function LiveGateCheckinCard() {
       isApiPendingRef.current = false;
       setIsApiPending(false);
     }
-  }, [useWebcam, grabVideoFrame, cameraId, scanMode]);
+  }, [useWebcam, grabVideoFrame, cameraId, scanMode, onScanSuccess]);
 
-  // Vòng lặp tự động quét liên tục thời gian thực (Kiosk Auto Scanner Loop)
-  // Đảm bảo không bao giờ bị dừng/ngắt quãng giữa các lượt người
+  // Vòng lặp tự động quét liên tục thời gian thực (dùng Web Worker Ticker để không bị throttle khi tab ở nền)
   useEffect(() => {
     if (!useWebcam) return;
 
-    let cancelled = false;
-
-    async function runContinuousScanner() {
-      while (!cancelled) {
-        const shouldRun = scanMode === 'auto' || isScanning;
-
-        if (shouldRun && !cooldownRef.current && !isApiPendingRef.current) {
-          await scanFrame();
-        }
-
-        // Chu kỳ kiểm tra 650ms giữa các lần quét
-        await new Promise((r) => setTimeout(r, 650));
+    const ticker = startKioskTicker(650, () => {
+      const shouldRun = scanMode === 'auto' || isScanning;
+      if (shouldRun && !cooldownRef.current && !isApiPendingRef.current) {
+        void scanFrame();
       }
-    }
-
-    void runContinuousScanner();
+    });
 
     return () => {
-      cancelled = true;
+      ticker.stop();
     };
   }, [useWebcam, scanMode, isScanning, scanFrame]);
 
@@ -403,13 +464,14 @@ export function LiveGateCheckinCard() {
           </div>
         </div>
 
-        {/* Camera or File Source */}
-        <div style={{ display: 'flex', gap: '6px' }}>
+        {/* Camera or File Source + Tùy chọn mở Tab Kiosk độc lập */}
+        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
           <button
             type="button"
             className={`button ${useWebcam ? 'button-primary' : 'button-secondary'}`}
             style={{ minHeight: '32px', padding: '2px 12px', fontSize: '0.8125rem' }}
             onClick={() => {
+              setRemoteKioskActive(false);
               setUseWebcam(true);
             }}
           >
@@ -426,8 +488,59 @@ export function LiveGateCheckinCard() {
           >
             <Icon name="reports" size={15} /> Tải ảnh
           </button>
+          {!standaloneMode && (
+            <>
+              <button
+                type="button"
+                className="button button-secondary"
+                style={{ minHeight: '32px', padding: '2px 12px', fontSize: '0.8125rem' }}
+                title="Mở Kiosk chấm công sang tab trình duyệt mới để luôn ghi hình kể cả khi bạn chuyển sang trang khác"
+                onClick={() => {
+                  const activeSession = session ?? readSession();
+                  openKioskWindow(activeSession, { cameraId });
+                }}
+              >
+                ↗ Mở Tab mới (Luôn ghi hình)
+              </button>
+              <button
+                type="button"
+                className="button button-secondary"
+                style={{ minHeight: '32px', padding: '2px 10px', fontSize: '0.8125rem' }}
+                title="Mở Kiosk chấm công dạng cửa sổ nổi gọn ở góc màn hình"
+                onClick={() => {
+                  const activeSession = session ?? readSession();
+                  openKioskWindow(activeSession, { popup: true, cameraId });
+                }}
+              >
+                ❐ Cửa sổ nổi
+              </button>
+            </>
+          )}
         </div>
       </div>
+
+      {!standaloneMode && remoteKioskActive && (
+        <div
+          className="alert alert-info"
+          role="status"
+          style={{ marginBottom: '14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}
+        >
+          <span>
+            <strong>Kiosk chấm công đang ghi hình ở Tab/Cửa sổ độc lập.</strong> Webcam tại tab này đã tạm dừng để tránh xung đột thiết bị.
+          </span>
+          <button
+            type="button"
+            className="button button-secondary"
+            style={{ minHeight: '28px', padding: '2px 10px', fontSize: '0.8rem' }}
+            onClick={() => {
+              setRemoteKioskActive(false);
+              setUseWebcam(true);
+            }}
+          >
+            Bật lại camera tại đây
+          </button>
+        </div>
+      )}
 
       {/* Main Area */}
       <div className="gate-card-content">

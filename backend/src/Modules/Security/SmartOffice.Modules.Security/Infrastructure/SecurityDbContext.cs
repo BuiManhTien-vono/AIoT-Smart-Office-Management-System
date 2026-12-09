@@ -57,6 +57,9 @@ public sealed class SecurityDbContext(DbContextOptions<SecurityDbContext> option
             entity.Property(x => x.ResolvedByUserId).HasColumnName("resolved_by_user_id");
             entity.Property(x => x.DetectedAt).HasColumnName("detected_at");
             entity.Property(x => x.ResolvedAt).HasColumnName("resolved_at");
+            entity.Property(x => x.AwayDurationSeconds).HasColumnName("away_duration_seconds");
+            entity.Property(x => x.ReturnedAt).HasColumnName("returned_at");
+            entity.Property(x => x.ActionSummary).HasColumnName("action_summary").HasMaxLength(500);
             entity.Ignore(x => x.CreatedAt);
             entity.Ignore(x => x.UpdatedAt);
             entity.HasIndex(x => new { x.TicketStatus, x.DetectedAt });

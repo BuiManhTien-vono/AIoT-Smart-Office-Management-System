@@ -30,6 +30,7 @@ public sealed class AttendanceDbContext(DbContextOptions<AttendanceDbContext> op
             entity.Property(x => x.StartTime).HasColumnName("start_time");
             entity.Property(x => x.EndTime).HasColumnName("end_time");
             entity.Property(x => x.GraceMinutes).HasColumnName("grace_minutes");
+            entity.Property(x => x.EarlyCheckoutWindowMinutes).HasColumnName("early_checkout_window_minutes");
             entity.Property(x => x.LunchStart).HasColumnName("lunch_start");
             entity.Property(x => x.LunchEnd).HasColumnName("lunch_end");
             entity.Property(x => x.IsDefault).HasColumnName("is_default");

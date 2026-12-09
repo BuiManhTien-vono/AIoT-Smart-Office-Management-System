@@ -772,9 +772,9 @@ public sealed class SecurityIncidentService(
         int limit = 50,
         CancellationToken ct = default)
     {
-        // Bước 1: Giới hạn tham số limit trong [1, 200] để tránh truy vấn quá tải
+        // Bước 1: Giới hạn tham số limit trong [1, 200] để tránh truy vấn quá tải (AsNoTracking để luôn đọc dữ liệu mới nhất)
         var clampedLimit = Math.Clamp(limit, 1, 200);
-        var query = dbContext.SecurityIncidents.AsQueryable();
+        var query = dbContext.SecurityIncidents.AsNoTracking().AsQueryable();
 
         // Bước 2: Áp dụng các bộ lọc tùy chọn sau khi chuẩn hóa về chữ hoa
         if (!string.IsNullOrWhiteSpace(ticketStatus))
@@ -811,7 +811,7 @@ public sealed class SecurityIncidentService(
                 emp = await employeeLookup.GetByIdAsync(item.DetectedEmployeeId.Value, ct);
             }
 
-            responses.Add(await MapIncidentResponseAsync(item, emp, item.ResolutionNote ?? string.Empty, ct));
+            responses.Add(await MapIncidentResponseAsync(item, emp, item.ActionSummary ?? string.Empty, ct));
         }
 
         return responses;
@@ -848,10 +848,12 @@ public sealed class SecurityIncidentService(
                 ct);
         }
 
-        // Nếu không có tóm tắt riêng, tự sinh câu mô tả tiếng Việt thân thiện theo từng loại sự cố
+        // Nếu không có tóm tắt riêng, ưu tiên ActionSummary đã lưu trong DB rồi mới tự sinh câu mô tả mặc định
         var effectiveSummary = !string.IsNullOrWhiteSpace(actionSummary)
             ? actionSummary
-            : incident.IncidentType switch
+            : !string.IsNullOrWhiteSpace(incident.ActionSummary)
+                ? incident.ActionSummary
+                : incident.IncidentType switch
             {
                 TypeProlongedAbsence => $"Cảnh báo ra khỏi chỗ quá thời gian: Nhân viên {employee?.FullName ?? employee?.EmployeeCode ?? "nội bộ"} rời vị trí bàn {incident.SeatCode ?? ""} quá thời gian quy định (>10s).",
                 TypeStrangerAtUncheckedDesk => $"Phát hiện người lạ/chưa check-in chiếm chỗ tại bàn {incident.SeatCode ?? ""} trong khi nhân viên chưa check-in vào công ty.",
@@ -889,6 +891,8 @@ public sealed class SecurityIncidentService(
             incident.DetectedAt,
             incident.ResolvedAt,
             effectiveSummary,
-            resolvedByName);
+            resolvedByName,
+            incident.AwayDurationSeconds,
+            incident.ReturnedAt);
     }
 }

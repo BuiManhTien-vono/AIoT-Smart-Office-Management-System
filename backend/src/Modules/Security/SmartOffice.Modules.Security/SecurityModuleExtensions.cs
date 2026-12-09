@@ -38,6 +38,7 @@ public static class SecurityModuleExtensions
         services.AddScoped<INightGuardLookupContract, SecurityIncidentService>();
         services.AddScoped<IIntegrationEventHandler<UnauthorizedSeatAccessDetectedIntegrationEvent>, UnauthorizedSeatAccessEventHandler>();
         services.AddScoped<IIntegrationEventHandler<SecurityIncidentDetectedIntegrationEvent>, SecurityIncidentDetectedIntegrationEventHandler>();
+        services.AddScoped<IIntegrationEventHandler<SeatAbsenceReturnedIntegrationEvent>, SeatAbsenceReturnedIntegrationEventHandler>();
 
         return services;
     }

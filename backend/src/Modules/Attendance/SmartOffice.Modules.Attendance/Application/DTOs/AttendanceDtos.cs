@@ -8,7 +8,8 @@ public sealed record CreateShiftRequest(
     int GraceMinutes = 15,
     TimeOnly? LunchStart = null,
     TimeOnly? LunchEnd = null,
-    bool IsDefault = false);
+    bool IsDefault = false,
+    int EarlyCheckoutWindowMinutes = 60);
 
 public sealed record ShiftResponse(
     Guid Id,
@@ -19,7 +20,8 @@ public sealed record ShiftResponse(
     int GraceMinutes,
     TimeOnly? LunchStart,
     TimeOnly? LunchEnd,
-    bool IsDefault);
+    bool IsDefault,
+    int EarlyCheckoutWindowMinutes = 60);
 
 public sealed record CheckAttendanceRequest(
     Guid EmployeeId,
@@ -50,7 +52,8 @@ public sealed record AttendanceRecordResponse(
     Guid? AdjustedByUserId = null,
     string? AdjustedByName = null,
     DateTimeOffset? AdjustedAt = null,
-    Guid? DepartmentId = null);
+    Guid? DepartmentId = null,
+    string? ScanAction = null);
 
 public sealed record AdjustAttendanceRequest(
     DateTimeOffset? CheckInTime,

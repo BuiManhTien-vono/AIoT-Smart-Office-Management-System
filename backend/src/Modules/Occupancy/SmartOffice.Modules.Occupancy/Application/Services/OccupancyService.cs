@@ -414,6 +414,7 @@ public sealed class OccupancyService(
         seat.ZoneType = targetZoneType;
         seat.PolygonPointsJson = JsonSerializer.Serialize(request.PolygonPoints, JsonOptions);
         seat.CurrentState = SeatStateMachine.StateEmpty;
+        seat.AwayStartedAt = null;
         seat.StateUpdatedAt = DateTimeOffset.UtcNow;
         SeatProlongedAlertEmitted[seat.Id] = false;
 
@@ -608,6 +609,7 @@ public sealed class OccupancyService(
         var pendingWrongSeatEvents = new List<WrongSeatDetectedIntegrationEvent>();
         var pendingSecurityEvents = new List<SecurityIncidentDetectedIntegrationEvent>();
         var pendingUnauthorizedOnLeaveEvents = new List<UnauthorizedSeatAccessDetectedIntegrationEvent>();
+        var pendingAbsenceReturnedEvents = new List<SeatAbsenceReturnedIntegrationEvent>();
         int transitionsCount = 0;
 
         // Bước 5: Xử lý lần lượt từng quan sát chỗ ngồi (obs) do AI Worker gửi lên
@@ -644,6 +646,7 @@ public sealed class OccupancyService(
                 // AI Service báo bàn đang ở trạng thái EMPTY gốc (chưa có phiên ngồi hoặc vừa reset) -> xóa cờ debounce
                 effectiveCurrentState = SeatStateMachine.StateEmpty;
                 seat.CurrentState = SeatStateMachine.StateEmpty;
+                seat.AwayStartedAt = null;
                 SeatProlongedAlertEmitted[seat.Id] = false;
             }
             else if (string.Equals(effectiveCurrentState, SeatStateMachine.StateEmpty, StringComparison.OrdinalIgnoreCase) &&
@@ -683,14 +686,18 @@ public sealed class OccupancyService(
                 HasApprovedExemption: hasApprovedExemption,
                 IsPaidExemption: isPaidExemption,
                 ExemptionLeaveType: exemptionLeaveType,
-                HasLunchBreak: hasLunchBreak);
+                HasLunchBreak: hasLunchBreak,
+                CurrentTotalAwaySecondsToday: seat.TotalAwaySecondsToday,
+                AwayStartedAtUtc: seat.AwayStartedAt);
 
             var outcome = SeatStateMachine.Evaluate(evalContext);
 
-            // Bỏ qua gói tin đến trễ (out-of-order); nếu hợp lệ thì cộng dồn ActiveSecondsToday và cập nhật mốc thời gian
+            // Bỏ qua gói tin đến trễ (out-of-order); nếu hợp lệ thì cộng dồn ActiveSecondsToday, TotalAwaySecondsToday và cập nhật mốc thời gian
             if (!outcome.IsIgnoredOutOfOrder)
             {
                 seat.ActiveSecondsToday = outcome.UpdatedActiveSecondsToday;
+                seat.TotalAwaySecondsToday = outcome.UpdatedTotalAwaySecondsToday;
+                seat.AwayStartedAt = outcome.UpdatedAwayStartedAtUtc;
                 seat.StateUpdatedAt = outcome.UpdatedStateTimestampUtc;
             }
 
@@ -727,7 +734,24 @@ public sealed class OccupancyService(
                     seat.ActiveSecondsToday,
                     outcome.IsLunchMuted,
                     hasLunchBreak ? (lunchStart ?? SeatStateMachine.DefaultLunchStart).ToString("HH:mm") : null,
-                    hasLunchBreak ? (lunchEnd ?? SeatStateMachine.DefaultLunchEnd).ToString("HH:mm") : null));
+                    hasLunchBreak ? (lunchEnd ?? SeatStateMachine.DefaultLunchEnd).ToString("HH:mm") : null,
+                    seat.TotalAwaySecondsToday));
+
+                // Nếu nhân viên vừa quay lại bàn sau khi rời chỗ -> phát sự kiện cập nhật thẻ sự cố & tổng thời gian rời chỗ
+                if (outcome.ReturnedFromAbsence)
+                {
+                    pendingAbsenceReturnedEvents.Add(new SeatAbsenceReturnedIntegrationEvent(
+                        Guid.NewGuid(),
+                        capturedAtUtc,
+                        seat.Id,
+                        seat.SeatCode,
+                        seat.CameraId,
+                        seat.DepartmentId,
+                        seat.AssignedEmployeeId ?? obs.DetectedEmployeeId,
+                        outcome.ReturnedAwayDurationSeconds,
+                        seat.TotalAwaySecondsToday,
+                        outcome.WasProlongedAbsence));
+                }
 
                 // Nếu nhân viên đang ở PRESENT hoặc mới TEMP_AWAY -> Reset cờ đã báo vắng mặt cho bàn này
                 if (outcome.NewState == SeatStateMachine.StatePresent || outcome.NewState == SeatStateMachine.StateTempAway)
@@ -779,7 +803,8 @@ public sealed class OccupancyService(
                             snapshotObjectKey,
                             IncidentType: "PROLONGED_ABSENCE",
                             SeatCode: seat.SeatCode,
-                            ActionSummary: actionSummary));
+                            ActionSummary: actionSummary,
+                            AwayDurationSeconds: outcome.PreviousStateDurationSeconds));
                     }
                 }
 
@@ -984,7 +1009,10 @@ public sealed class OccupancyService(
                 outcome.IsLunchMuted,
                 outcome.ProlongedAbsenceAlertTriggered,
                 outcome.WrongSeatAlertTriggered,
-                outcome.Message));
+                outcome.Message,
+                seat.TotalAwaySecondsToday,
+                outcome.ReturnedFromAbsence,
+                outcome.ReturnedAwayDurationSeconds));
         }
 
         // Bước 6: Lưu toàn bộ thay đổi trạng thái bàn & log vào DB trước (dùng CancellationToken.None để tránh ngắt ngang khi client timeout)
@@ -1014,6 +1042,11 @@ public sealed class OccupancyService(
         foreach (var secEvt in pendingSecurityEvents)
         {
             await eventBus.PublishAsync(secEvt, CancellationToken.None);
+        }
+
+        foreach (var returnEvt in pendingAbsenceReturnedEvents)
+        {
+            await eventBus.PublishAsync(returnEvt, CancellationToken.None);
         }
 
         return Result.Success(new OccupancyStateSyncResponse(
@@ -1144,7 +1177,9 @@ public sealed class OccupancyService(
             hasLunchBreak,
             lunchStart,
             lunchEnd,
-            isLunchMuted);
+            isLunchMuted,
+            seat.TotalAwaySecondsToday,
+            seat.AwayStartedAt);
     }
 
     /// <summary>
@@ -1191,6 +1226,7 @@ public sealed class OccupancyService(
             if (prevState != SeatStateMachine.StateEmpty)
             {
                 seat.CurrentState = SeatStateMachine.StateEmpty;
+                seat.AwayStartedAt = null;
                 seat.StateUpdatedAt = now;
                 resetCount++;
 

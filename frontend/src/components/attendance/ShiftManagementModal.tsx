@@ -17,6 +17,24 @@ function toTimeInput(value?: string): string {
   return value.length >= 5 ? value.slice(0, 5) : value;
 }
 
+/** Tính mốc mở cửa chấm công ra ca (HH:mm) dựa trên giờ bắt đầu, giờ kết thúc và số phút mở sớm. */
+function computeCheckoutOpenLabel(startHHmm: string, endHHmm: string, earlyWindowMinutes: number): string {
+  const [sh, sm] = startHHmm.split(':').map(Number);
+  const [eh, em] = endHHmm.split(':').map(Number);
+  if (!Number.isFinite(sh) || !Number.isFinite(sm) || !Number.isFinite(eh) || !Number.isFinite(em)) {
+    return '--:--';
+  }
+  const startTotal = sh * 60 + sm;
+  const endTotal = eh * 60 + em;
+  if (endTotal <= startTotal) return '--:--';
+  const duration = endTotal - startTotal;
+  const clamped = Math.max(0, Math.min(earlyWindowMinutes, Math.floor(duration / 2)));
+  const openTotal = endTotal - clamped;
+  const oh = Math.floor(openTotal / 60) % 24;
+  const om = openTotal % 60;
+  return `${String(oh).padStart(2, '0')}:${String(om).padStart(2, '0')}`;
+}
+
 interface ShiftManagementModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -37,6 +55,7 @@ export function ShiftManagementModal({ isOpen, onClose, token }: ShiftManagement
   const [startTime, setStartTime] = useState<string>('08:00');
   const [endTime, setEndTime] = useState<string>('17:00');
   const [graceMinutes, setGraceMinutes] = useState<number>(15);
+  const [earlyCheckoutWindowMinutes, setEarlyCheckoutWindowMinutes] = useState<number>(60);
   const [hasBreak, setHasBreak] = useState<boolean>(false);
   const [lunchStart, setLunchStart] = useState<string>('');
   const [lunchEnd, setLunchEnd] = useState<string>('');
@@ -85,6 +104,7 @@ export function ShiftManagementModal({ isOpen, onClose, token }: ShiftManagement
     setStartTime('08:00');
     setEndTime('17:00');
     setGraceMinutes(15);
+    setEarlyCheckoutWindowMinutes(60);
     setHasBreak(false);
     setLunchStart('');
     setLunchEnd('');
@@ -103,6 +123,7 @@ export function ShiftManagementModal({ isOpen, onClose, token }: ShiftManagement
     setStartTime(toTimeInput(shift.startTime));
     setEndTime(toTimeInput(shift.endTime));
     setGraceMinutes(shift.graceMinutes);
+    setEarlyCheckoutWindowMinutes(shift.earlyCheckoutWindowMinutes ?? 60);
     setHasBreak(Boolean(startBreak && endBreak));
     setLunchStart(startBreak);
     setLunchEnd(endBreak);
@@ -151,6 +172,7 @@ export function ShiftManagementModal({ isOpen, onClose, token }: ShiftManagement
         startTime: `${startTime}:00`,
         endTime: `${endTime}:00`,
         graceMinutes,
+        earlyCheckoutWindowMinutes,
         lunchStart: hasBreak && lunchStart ? `${lunchStart}:00` : undefined,
         lunchEnd: hasBreak && lunchEnd ? `${lunchEnd}:00` : undefined,
         isDefault,
@@ -273,7 +295,7 @@ export function ShiftManagementModal({ isOpen, onClose, token }: ShiftManagement
               </label>
 
               <label className="field">
-                <span>Thời gian ân hạn (Phút)</span>
+                <span>Thời gian ân hạn đi muộn (Phút)</span>
                 <input
                   type="number"
                   min="0"
@@ -281,6 +303,20 @@ export function ShiftManagementModal({ isOpen, onClose, token }: ShiftManagement
                   value={graceMinutes}
                   onChange={(e) => setGraceMinutes(Number(e.target.value))}
                 />
+              </label>
+
+              <label className="field">
+                <span>Mở chấm công ra trước tan ca (Phút)</span>
+                <input
+                  type="number"
+                  min="0"
+                  max="360"
+                  value={earlyCheckoutWindowMinutes}
+                  onChange={(e) => setEarlyCheckoutWindowMinutes(Number(e.target.value))}
+                />
+                <small className="muted" style={{ fontSize: '0.75rem' }}>
+                  Mở check-out từ <strong>{computeCheckoutOpenLabel(startTime, endTime, earlyCheckoutWindowMinutes)}</strong> (trước đó quét lại sẽ báo đã chấm công).
+                </small>
               </label>
 
               <label className="field" style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: '8px', paddingTop: '24px' }}>
@@ -377,6 +413,7 @@ export function ShiftManagementModal({ isOpen, onClose, token }: ShiftManagement
                   <th>Khung giờ</th>
                   <th>Nghỉ trưa</th>
                   <th>Ân hạn</th>
+                  <th>Mở Check-out</th>
                   <th>Mặc định</th>
                   <th>Thao tác</th>
                 </tr>
@@ -414,6 +451,11 @@ export function ShiftManagementModal({ isOpen, onClose, token }: ShiftManagement
                         : 'Không'}
                     </td>
                     <td>{s.graceMinutes} phút</td>
+                    <td>
+                      <span className="badge badge-neutral" title={`Mở chấm công ra trước giờ tan ca ${s.earlyCheckoutWindowMinutes ?? 60} phút`}>
+                        Từ {computeCheckoutOpenLabel(toTimeInput(s.startTime), toTimeInput(s.endTime), s.earlyCheckoutWindowMinutes ?? 60)} (-{s.earlyCheckoutWindowMinutes ?? 60}p)
+                      </span>
+                    </td>
                     <td>
                       {s.isDefault ? (
                         <span className="badge badge-success">Mặc định</span>

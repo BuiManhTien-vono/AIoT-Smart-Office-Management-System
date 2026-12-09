@@ -31,6 +31,9 @@ public sealed class SecurityIncident : BaseEntity
     public Guid? ResolvedByUserId { get; set; }
     public DateTimeOffset DetectedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? ResolvedAt { get; set; }
+    public int? AwayDurationSeconds { get; set; }
+    public DateTimeOffset? ReturnedAt { get; set; }
+    public string? ActionSummary { get; set; }
 }
 
 public sealed class PublicHoliday : BaseEntity

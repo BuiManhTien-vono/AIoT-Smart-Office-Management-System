@@ -78,7 +78,9 @@ public sealed record SeatResponse(
     bool HasLunchBreak = true,
     string? LunchStart = null,
     string? LunchEnd = null,
-    bool IsLunchMuted = false);
+    bool IsLunchMuted = false,
+    int TotalAwaySecondsToday = 0,
+    DateTimeOffset? AwayStartedAt = null);
 
 public sealed record CameraZoneItemDto(
     Guid SeatId,
@@ -128,7 +130,10 @@ public sealed record SeatStateTransitionResultDto(
     bool IsLunchMuted,
     bool ProlongedAbsenceAlertTriggered,
     bool WrongSeatAlertTriggered,
-    string Message);
+    string Message,
+    int TotalAwaySecondsToday = 0,
+    bool ReturnedFromAbsence = false,
+    int ReturnedAwayDurationSeconds = 0);
 
 public sealed record OccupancyStateSyncResponse(
     string CameraCode,

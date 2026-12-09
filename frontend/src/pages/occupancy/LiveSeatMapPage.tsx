@@ -196,6 +196,7 @@ export function LiveSeatMapPage({ session }: Props) {
             ...existing,
             currentState: event.newState,
             activeSecondsToday: event.activeSecondsToday,
+            totalAwaySecondsToday: event.totalAwaySecondsToday ?? existing.totalAwaySecondsToday,
             stateUpdatedAt: event.occurredOnUtc,
             isLunchMuted: event.isLunchMuted ?? existing.isLunchMuted,
             lunchStart: event.lunchStart ?? existing.lunchStart,

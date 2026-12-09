@@ -186,9 +186,17 @@ export function SeatCard({ seat, onClick }: Props) {
         {seat.zoneType === 'RESTRICTED_ZONE' ? (
           <div className="seat-card-stat muted">Giám sát an ninh 24/7</div>
         ) : seat.currentState === 'PRESENT' ? (
-          <div className="seat-card-stat stat-active">
-            <span>Đã ngồi hôm nay:</span>
-            <strong>{formatDuration(seat.activeSecondsToday)}</strong>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, width: '100%' }}>
+            <div className="seat-card-stat stat-active">
+              <span>Đã ngồi hôm nay:</span>
+              <strong>{formatDuration(seat.activeSecondsToday)}</strong>
+            </div>
+            {(seat.totalAwaySecondsToday ?? 0) > 0 && (
+              <div className="seat-card-stat stat-away" style={{ fontSize: '0.75rem' }}>
+                <span>Tổng rời chỗ:</span>
+                <strong>{formatDuration(seat.totalAwaySecondsToday ?? 0)}</strong>
+              </div>
+            )}
           </div>
         ) : isLunch ? (
           <div className="seat-card-stat stat-lunch">

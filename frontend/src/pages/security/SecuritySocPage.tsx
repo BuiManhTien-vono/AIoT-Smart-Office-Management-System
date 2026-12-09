@@ -77,6 +77,16 @@ function normalizeCameraPreviewUrl(source?: string | null): string | null {
   return s
 }
 
+function formatAwayDurationVi(totalSeconds?: number | null): string {
+  if (!totalSeconds || totalSeconds <= 0) return '0 giây'
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = Math.floor(totalSeconds % 60)
+  if (hours > 0) return `${hours} giờ ${minutes} phút ${seconds} giây`
+  if (minutes > 0) return `${minutes} phút ${seconds} giây`
+  return `${seconds} giây`
+}
+
 function playSecurityAlarm(level: string): void {
   if (typeof window === 'undefined' || level === 'LEVEL_1_OT') return
   const AudioCtx =
@@ -383,8 +393,22 @@ export function SecuritySocPage({ session }: { session: Session }) {
       void loadIncidents()
     })
 
+    const unsubReturn = signalrService.onSeatAbsenceReturned(event => {
+      const durText = formatAwayDurationVi(event.awayDurationSeconds)
+      const totalText = formatAwayDurationVi(event.totalAwaySecondsToday)
+      setRealtimeToast({
+        id: event.eventId || String(Date.now()),
+        message: `Nhân viên tại bàn ${event.seatCode} đã quay lại chỗ ngồi. Thời gian rời chỗ: ${durText} (Tổng rời chỗ hôm nay: ${totalText}).`,
+        timestamp: new Date(),
+        incidentType: 'PROLONGED_ABSENCE',
+        seatCode: event.seatCode,
+      })
+      void loadIncidents()
+    })
+
     return () => {
       unsub()
+      unsubReturn()
     }
   }, [loadIncidents])
 
@@ -1021,6 +1045,16 @@ export function SecuritySocPage({ session }: { session: Session }) {
                           <span className="incident-meta-item">
                             📷 Camera: <code>{inc.cameraId.slice(0, 8)}…</code>
                           </span>
+                          {inc.awayDurationSeconds != null && inc.awayDurationSeconds > 0 && (
+                            <span className="incident-meta-item" style={{ color: '#b45309', fontWeight: 600 }}>
+                              ⏱️ Thời gian rời chỗ: <strong>{formatAwayDurationVi(inc.awayDurationSeconds)}</strong>
+                            </span>
+                          )}
+                          {inc.returnedAt && (
+                            <span className="incident-meta-item" style={{ color: '#15803d', fontWeight: 600 }}>
+                              ✅ Đã quay lại lúc: <strong>{new Date(inc.returnedAt).toLocaleTimeString('vi-VN')}</strong>
+                            </span>
+                          )}
                         </div>
 
                         {inc.actionSummary && (

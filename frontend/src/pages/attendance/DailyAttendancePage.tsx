@@ -26,6 +26,7 @@ import {
 } from '../../services/attendanceService';
 import { listEmployees } from '../../services/biometricsService';
 import { signalrService } from '../../services/signalrService';
+import { openKioskWindow } from '../../services/sessionStore';
 import { ShiftManagementModal } from '../../components/attendance/ShiftManagementModal';
 import { LeaveRequestModal } from '../../components/attendance/LeaveRequestModal';
 import { AttendanceAdjustmentModal } from '../../components/attendance/AttendanceAdjustmentModal';
@@ -302,6 +303,14 @@ export function DailyAttendancePage({ session }: DailyAttendancePageProps) {
               <Icon name="check" size={17} /> Bổ sung công
             </button>
           )}
+          <button
+            type="button"
+            className="button button-secondary"
+            title="Mở Kiosk chấm công khuôn mặt ở tab mới để luôn ghi hình"
+            onClick={() => openKioskWindow(session)}
+          >
+            <Icon name="camera" size={17} /> Mở Kiosk (Tab mới)
+          </button>
           <button
             type="button"
             className="button button-secondary"
